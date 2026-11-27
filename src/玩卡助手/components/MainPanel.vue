@@ -17,6 +17,25 @@ const activeTabTitle = computed(() => {
     default: return '玩卡助手';
   }
 });
+
+/**
+ * 面板容器的兜底内联样式。
+ * 酒馆页面层级复杂，且 Tailwind 样式一旦没生效，面板就会“透明 + 被盖住”，
+ * 所以这里把定位、层级、背景色都用内联样式写死，保证任何情况下都看得见。
+ */
+const panelFallbackStyle = {
+  position: 'fixed' as const,
+  zIndex: 2147482000,
+  right: '16px',
+  top: '64px',
+  width: 'min(336px, calc(100vw - 32px))',
+  maxHeight: 'calc(100vh - 96px)',
+  overflow: 'hidden',
+  borderRadius: '16px',
+  background: 'rgba(15, 23, 42, 0.96)',
+  border: '1px solid rgba(51, 65, 85, 0.8)',
+  color: '#f1f5f9',
+};
 </script>
 
 <template>
@@ -25,6 +44,7 @@ const activeTabTitle = computed(() => {
     <div
       v-if="runtime.isPanelOpen"
       class="fixed z-[99998] right-4 top-16 w-84 max-w-[calc(100vw-2rem)] bg-slate-900/95 border border-slate-700/80 rounded-2xl shadow-2xl backdrop-blur-xl flex flex-col overflow-hidden text-slate-100 transition-all"
+      :style="panelFallbackStyle"
     >
       <!-- 面板顶栏 -->
       <div class="flex items-center justify-between px-3.5 py-2.5 border-b border-slate-800 bg-slate-950/40 select-none">

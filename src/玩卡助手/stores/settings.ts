@@ -39,6 +39,8 @@ export interface AssistantSettings {
 
   // 迁移标记
   migratedFromLocalStorage: boolean;
+  /** v2 一度把旧脚本的 showBall=false 迁移成“隐藏悬浮球”，这里记一次“已恢复显示” */
+  showBallResetV2: boolean;
 }
 
 const DEFAULT_TAG_OPTIONS = ['summary_context', 'observed_context', 'memory_block', 'story_recap'];
@@ -66,6 +68,7 @@ function defaultSettings(): AssistantSettings {
     quickPrompts: [...DEFAULT_QUICK_PROMPTS],
     filterTags: [],
     migratedFromLocalStorage: false,
+    showBallResetV2: false,
   };
 }
 
@@ -115,13 +118,15 @@ function readScriptVariables(): Partial<AssistantSettings> {
   if (typeof raw.migratedFromLocalStorage === 'boolean') {
     patch.migratedFromLocalStorage = raw.migratedFromLocalStorage;
   }
+  if (typeof raw.showBallResetV2 === 'boolean') {
+    patch.showBallResetV2 = raw.showBallResetV2;
+  }
 
   // snake_case 兼容（早期版本可能写入过这些）
   if (patch.ballSize === undefined && num(raw.ball_size) !== null) patch.ballSize = num(raw.ball_size)!;
   if (patch.panelWidth === undefined && num(raw.panel_width) !== null) patch.panelWidth = num(raw.panel_width)!;
-  if (patch.hideFloatingBall === undefined && typeof raw.show_ball === 'boolean') {
-    patch.hideFloatingBall = !raw.show_ball;
-  }
+  // 注意：旧脚本的 showBall 默认是 false（它的悬浮球默认隐藏，只能从魔法棒打开），
+  // 直接迁移过来会让新版的悬浮球“凭空消失”，所以这里故意不迁移显隐状态。
   if (patch.ballPosition === undefined && num(raw.pos_x) !== null && num(raw.pos_y) !== null) {
     patch.ballPosition = { x: num(raw.pos_x)!, y: num(raw.pos_y)! };
   }
@@ -146,7 +151,8 @@ function readLegacyStorage(): Partial<AssistantSettings> {
     if (sizeRaw && typeof sizeRaw === 'object') {
       if (Number.isFinite(sizeRaw.ball)) patch.ballSize = clampNumber(Math.round(sizeRaw.ball), 34, 72);
       if (Number.isFinite(sizeRaw.panel)) patch.panelWidth = clampNumber(Math.round(sizeRaw.panel), 200, 340);
-      if (typeof sizeRaw.showBall === 'boolean') patch.hideFloatingBall = !sizeRaw.showBall;
+      // 旧脚本的 showBall 默认为 false（悬浮球默认隐藏），迁移过来会让新版“没有悬浮球”，
+      // 因此这里只迁移尺寸，不迁移显隐。
     }
 
     const posRaw = JSON.parse(storage.getItem(LEGACY_STORAGE_KEYS.pos) || 'null');
@@ -184,13 +190,20 @@ function loadInitialSettings(): AssistantSettings {
   const base = defaultSettings();
   const fromVars = readScriptVariables();
   const merged: AssistantSettings = { ...base, ...fromVars };
-
   // 首次运行：从旧版 localStorage 迁移
   if (!merged.migratedFromLocalStorage) {
     const legacy = readLegacyStorage();
     Object.assign(merged, legacy);
     merged.migratedFromLocalStorage = true;
   }
+
+  // v2 修复：旧版本会继承 showBall=false，导致用户在新版里“完全看不到悬浮球”。
+  // 这里做一次性的恢复（只跑一次，之后用户的设置照常生效）。
+  if (!merged.showBallResetV2) {
+    merged.hideFloatingBall = false;
+    merged.showBallResetV2 = true;
+  }
+
 
   // 归一化
   merged.ballSize = clampNumber(Math.round(merged.ballSize || 46), 34, 72);
@@ -231,6 +244,25 @@ export const useSettingsStore = defineStore('assistant-settings', () => {
     data.value.panelWidth = 278;
   }
 
+  /**
+   * 把悬浮球坐标夹回可视区。
+   * 旧脚本按宿主视口记录坐标，用户换设备/横竖屏后可能落在屏幕外，
+   * 表现同样是“看不到悬浮球”。
+   */
+  function clampBallIntoView() {
+    const win = getHostWindow();
+    const vw = win.innerWidth || 400;
+    const vh = win.innerHeight || 800;
+    const size = data.value.ballSize || 46;
+    const maxX = Math.max(4, vw - size - 4);
+    const maxY = Math.max(4, vh - size - 4);
+    const x = Math.min(Math.max(4, data.value.ballPosition.x), maxX);
+    const y = Math.min(Math.max(4, data.value.ballPosition.y), maxY);
+    if (x !== data.value.ballPosition.x || y !== data.value.ballPosition.y) {
+      data.value.ballPosition = { x, y };
+    }
+  }
+
   /** 兼容旧入口调用（初始化已在 store 构造时完成） */
   function init() {
     /* no-op */
@@ -242,6 +274,7 @@ export const useSettingsStore = defineStore('assistant-settings', () => {
     settings: data,
     setBallPosition,
     resetSizes,
+    clampBallIntoView,
     init,
   };
 });

@@ -17,6 +17,14 @@ let initialY = 0;
 const ballStyle = computed(() => {
   const size = settings.data.ballSize || 38;
   return {
+    // 关键定位属性用内联样式兜底：即使 Tailwind 样式因任何原因没生效，
+    // 悬浮球也不会“变成页面底部一个奇怪的小方块”或者被别的层盖住。
+    position: 'fixed',
+    zIndex: 2147483000,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: '9999px',
     width: `${size}px`,
     height: `${size}px`,
     left: `${settings.data.ballPosition.x}px`,

@@ -572,10 +572,11 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
         'shiki',
       ];
       if (INLINE_PACKAGES.some(k => request === k || request.startsWith(k + '/'))) {
-        // vue 已在 global 中作为 var Vue 处理，此处仅 pinia/klona/zod 内联
-        if (request === 'vue' || request.startsWith('vue/')) {
-          return callback(null, 'var Vue');
-        }
+        // ⚠️ 酒馆助手的脚本 iframe（iframe_srcdoc.html）只提供 jQuery / lodash / fontawesome，
+        // **没有全局 Vue**。之前这里把 vue 外化成 `var Vue`，导致产物第一行就是
+        // `t = Vue` → ReferenceError: Vue is not defined，整个脚本直接静默崩溃
+        // （表现：魔法棒菜单没反应、没有悬浮球、什么都不会挂载）。
+        // 所以 vue 必须内联打包进脚本。
         return callback();
       }
 
