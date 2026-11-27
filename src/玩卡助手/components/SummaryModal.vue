@@ -1,0 +1,159 @@
+<script setup lang="ts">
+import { ref, watch } from 'vue';
+import { useRuntimeStore } from '../stores/runtime';
+import { useSettingsStore } from '../stores/settings';
+import { buildSummaryGenerationPlan } from '../core/summary-tags';
+import { buildFullPromptSections } from '../core/summary-preview';
+import { runSummaryViaGenerate } from '../core/summary-runner';
+import { computeChatFloorStats } from '../core/floor';
+
+const runtime = useRuntimeStore();
+const settings = useSettingsStore();
+
+const promptText = ref(settings.data.defaultPrompt || '');
+const tagText = ref(settings.data.defaultTag || 'summary_context');
+const previewText = ref('');
+const previewNote = ref('');
+const isPreviewing = ref(false);
+const tipText = ref('');
+
+function parseRange(raw: string): { start: number; end: number } | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const m = s.match(/^(\d+)\s*[-~—到]\s*(\d+)$/);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    return { start: Math.min(a, b), end: Math.max(a, b) };
+  }
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    return { start: n, end: n };
+  }
+  return null;
+}
+
+function buildPlanOrTip() {
+  const r = parseRange(runtime.summaryRange);
+  if (!r) {
+    tipText.value = '请先填写总结区间，例如 1-10';
+    return null;
+  }
+  try {
+    return buildSummaryGenerationPlan(r.start, r.end, tagText.value || settings.data.defaultTag, promptText.value);
+  } catch (err: any) {
+    tipText.value = '生成计划失败：' + (err?.message || err);
+    return null;
+  }
+}
+
+async function doPreview() {
+  const plan = buildPlanOrTip();
+  if (!plan) return;
+  isPreviewing.value = true;
+  tipText.value = '';
+  try {
+    const { sections, noteText } = await buildFullPromptSections(plan, true);
+    previewText.value = sections.map(s => `【${s.title}】\n${s.content}`).join('\n\n');
+    previewNote.value = noteText || '';
+  } catch (err: any) {
+    tipText.value = '预览失败：' + (err?.message || err);
+  } finally {
+    isPreviewing.value = false;
+  }
+}
+
+async function confirmSummary() {
+  const plan = buildPlanOrTip();
+  if (!plan) return;
+  runtime.setSummaryStatus({ isGenerating: true, stage: 'generating', text: '正在发起总结任务...', errorMsg: '' });
+  runtime.isSummaryModalOpen = false;
+  try {
+    const { replyText, snapshot } = await runSummaryViaGenerate(plan);
+    runtime.setLastCapturedRequest(snapshot);
+    runtime.setSummaryStatus({
+      isGenerating: false,
+      stage: 'success',
+      text: '总结生成成功',
+      resultText: replyText,
+      hasResult: true,
+    });
+    runtime.isResultModalOpen = true;
+  } catch (err: any) {
+    runtime.setSummaryStatus({
+      isGenerating: false,
+      stage: 'error',
+      text: '总结失败',
+      errorMsg: err?.message || String(err),
+    });
+    tipText.value = '总结失败：' + (err?.message || err);
+  }
+}
+
+// 打开时：没填区间就默认最近 10 层
+watch(
+  () => runtime.isSummaryModalOpen,
+  open => {
+    if (!open) return;
+    previewText.value = '';
+    previewNote.value = '';
+    tipText.value = '';
+    if (!parseRange(runtime.summaryRange)) {
+      const stats = computeChatFloorStats();
+      if (stats.latestId >= 0) {
+        runtime.summaryRange = `${Math.max(0, stats.latestId - 9)}-${stats.latestId}`;
+      }
+    }
+  },
+);
+</script>
+
+<template>
+  <div
+    class="rfj-modal-backdrop"
+    :class="{ 'rfj-modal-open': runtime.isSummaryModalOpen }"
+    role="dialog"
+    aria-modal="true"
+    aria-label="总结楼层"
+    @click.self="runtime.isSummaryModalOpen = false"
+  >
+    <div class="rfj-modal">
+      <div class="rfj-modal-header">
+        <span class="rfj-modal-title">总结楼层</span>
+        <button type="button" class="rfj-btn rfj-modal-clear" @click="promptText = ''">清空提示词</button>
+      </div>
+
+      <div class="rfj-row" style="margin-bottom: 8px">
+        <input v-model="runtime.summaryRange" class="rfj-input" type="text" placeholder="区间，如 1-10" aria-label="总结区间" />
+        <input v-model="tagText" class="rfj-input" type="text" placeholder="标签 floor_summary" aria-label="总结标签" />
+      </div>
+
+      <textarea
+        v-model="promptText"
+        class="rfj-modal-textarea"
+        aria-label="总结提示词"
+        placeholder="留空则使用默认提示词"
+      ></textarea>
+
+      <div v-if="previewText" class="rfj-full" style="margin-top: 8px; flex: 1 1 auto">{{ previewText }}</div>
+      <div v-else class="rfj-modal-status">
+        {{ tipText || '提示：可先点「预览」检查拼装后的上下文，再确认生成。' }}
+      </div>
+
+      <div class="rfj-modal-footer">
+        <button type="button" class="rfj-btn rfj-modal-cancel" @click="runtime.isSummaryModalOpen = false">取消</button>
+        <button type="button" class="rfj-btn rfj-modal-preview" :disabled="isPreviewing" @click="doPreview">
+          {{ isPreviewing ? '拼装中…' : '预览' }}
+        </button>
+        <button
+          type="button"
+          class="rfj-btn rfj-btn-primary rfj-modal-confirm"
+          :disabled="runtime.summaryStatus.isGenerating"
+          @click="confirmSummary"
+        >
+          {{ runtime.summaryStatus.isGenerating ? '生成中…' : '确认' }}
+        </button>
+      </div>
+    </div>
+  </div>
+</template>

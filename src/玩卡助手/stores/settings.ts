@@ -28,6 +28,13 @@ export interface AssistantSettings {
   // 楼层跳转
   defaultOffset: number;
 
+  // 保护与总结区
+  keepZero: boolean;
+  keepLatestN: boolean;
+  latestN: number;
+  jumpToSummary: boolean;
+  nearbyN: number;
+
   // 总结相关
   defaultPrompt: string;
   defaultTag: string;
@@ -62,6 +69,11 @@ function defaultSettings(): AssistantSettings {
       y: Math.round((win.innerHeight || 800) * 0.42),
     },
     defaultOffset: -100,
+    keepZero: true,
+    keepLatestN: true,
+    latestN: 6,
+    jumpToSummary: true,
+    nearbyN: 5,
     defaultPrompt: '',
     defaultTag: DEFAULT_SUMMARY_TAG,
     tagOptions: [...DEFAULT_TAG_OPTIONS],
@@ -94,6 +106,11 @@ function readScriptVariables(): Partial<AssistantSettings> {
     patch.ballPosition = { x: num(raw.ballPosition.x)!, y: num(raw.ballPosition.y)! };
   }
   if (num(raw.defaultOffset) !== null) patch.defaultOffset = num(raw.defaultOffset)!;
+  if (typeof raw.keepZero === 'boolean') patch.keepZero = raw.keepZero;
+  if (typeof raw.keepLatestN === 'boolean') patch.keepLatestN = raw.keepLatestN;
+  if (num(raw.latestN) !== null) patch.latestN = clampNumber(Math.round(num(raw.latestN)!), 1, 999);
+  if (typeof raw.jumpToSummary === 'boolean') patch.jumpToSummary = raw.jumpToSummary;
+  if (num(raw.nearbyN) !== null) patch.nearbyN = clampNumber(Math.round(num(raw.nearbyN)!), 0, 200);
   if (typeof raw.defaultPrompt === 'string') patch.defaultPrompt = raw.defaultPrompt;
   if (typeof raw.defaultTag === 'string' && raw.defaultTag.trim()) {
     patch.defaultTag = sanitizeTagName(raw.defaultTag);
@@ -208,6 +225,8 @@ function loadInitialSettings(): AssistantSettings {
   // 归一化
   merged.ballSize = clampNumber(Math.round(merged.ballSize || 46), 34, 72);
   merged.panelWidth = clampNumber(Math.round(merged.panelWidth || 278), 200, 340);
+  merged.latestN = clampNumber(Math.round(merged.latestN ?? 6) || 6, 1, 999);
+  merged.nearbyN = clampNumber(Math.round(merged.nearbyN ?? 5) || 0, 0, 200);
   if (!merged.tagOptions?.length) merged.tagOptions = [...DEFAULT_TAG_OPTIONS];
   if (!merged.quickPrompts) merged.quickPrompts = [...DEFAULT_QUICK_PROMPTS];
   if (!merged.filterTags) merged.filterTags = [];

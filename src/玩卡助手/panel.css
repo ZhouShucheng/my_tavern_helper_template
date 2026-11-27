@@ -1,0 +1,201 @@
+/*
+ * 玩卡助手面板样式 —— 直接取自重构前的脚本 src/脚本/玩卡助手js版.js 的 `css` 模板，
+ * 只把作用域选择器 #${ID} 换成 .rain-card-assistant-root（Vue 组件根节点）。
+ * 这样面板的配色/圆角/毛玻璃/排布与原版完全一致。
+ *
+ * 由 PostCSS 作用域插件再包一层 #rain-card-assistant-app，避免污染酒馆页面。
+ */
+
+
+.rain-card-assistant-root{position:fixed;z-index:2147482000;touch-action:none;font-family:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;color:#574e4b;-webkit-user-select:none;user-select:none;box-sizing:border-box;--rfj-ball:46px;--rfj-panel:278px}
+.rain-card-assistant-root *{box-sizing:border-box}
+.rain-card-assistant-root.rfj-hide-ball{width:0;height:0;overflow:visible}
+.rain-card-assistant-root.rfj-hide-ball .rfj-ball{display:none!important}
+.rain-card-assistant-root .rfj-ball{width:var(--rfj-ball);height:var(--rfj-ball);display:flex;align-items:center;justify-content:center;border-radius:50%;border:1px solid rgba(255,255,255,.84);background:rgba(255,250,244,.48);box-shadow:0 5px 18px rgba(88,74,65,.13),inset 0 1px rgba(255,255,255,.68);backdrop-filter:blur(12px) saturate(115%);-webkit-backdrop-filter:blur(12px) saturate(115%);color:#776961;cursor:grab;touch-action:none;padding:0}
+.rain-card-assistant-root .rfj-ball svg{width:51%;height:51%;min-width:17px;min-height:17px;max-width:33px;max-height:33px;pointer-events:none}
+.rain-card-assistant-root .rfj-ball:active{cursor:grabbing}
+.rain-card-assistant-root .rfj-panel{position:absolute;width:min(var(--rfj-panel),calc(100vw - 16px));display:none;padding:11px;border-radius:19px;border:1px solid rgba(255,255,255,.73);background:rgba(250,245,238,.84);box-shadow:0 10px 29px rgba(80,68,58,.15),inset 0 1px rgba(255,255,255,.6);backdrop-filter:blur(13px) saturate(112%);-webkit-backdrop-filter:blur(13px) saturate(112%);touch-action:auto;-webkit-user-select:auto;user-select:auto;overflow:hidden}
+.rain-card-assistant-root.rfj-open .rfj-panel{display:block}
+.rain-card-assistant-root .rfj-row{display:flex;gap:6px;align-items:center}
+.rain-card-assistant-root .rfj-input{width:100%;min-width:0;height:36px;padding:0 9px;border-radius:11px;border:1px solid rgba(255,255,255,.72);background:rgba(255,255,255,.34);color:#514742;font-size:12px;outline:none;box-shadow:inset 0 0 0 1px rgba(133,115,103,.06);-webkit-user-select:text;user-select:text}
+.rain-card-assistant-root .rfj-input::placeholder{color:rgba(107,94,87,.62)}
+.rain-card-assistant-root .rfj-input:focus{border-color:rgba(176,145,129,.72);background:rgba(255,255,255,.54)}
+.rain-card-assistant-root .rfj-btn{border:1px solid rgba(255,255,255,.66);border-radius:11px;background:rgba(255,255,255,.36);color:#645750;height:36px;white-space:nowrap;padding:0 10px;font-weight:550;font-size:12px;cursor:pointer;box-shadow:inset 0 1px rgba(255,255,255,.42)}
+.rain-card-assistant-root .rfj-btn:active{background:rgba(255,255,255,.58)}
+.rain-card-assistant-root .rfj-btn:disabled{opacity:.42;cursor:not-allowed}
+.rain-card-assistant-root .rfj-btn-primary{background:rgba(255,255,255,.48);color:#574a45}
+.rain-card-assistant-root .rfj-range-bar{display:none;align-items:center;justify-content:space-between;gap:6px;margin-top:7px;padding:6px 8px;border-radius:10px;border:1px solid rgba(255,255,255,.65);background:rgba(255,255,255,.4);font-size:12px;color:#5d4f48}
+.rain-card-assistant-root.rfj-range-active .rfj-range-bar{display:flex}
+.rain-card-assistant-root .rfj-range-clear{height:26px;padding:0 8px;font-size:12px;border-radius:8px;background:rgba(255,255,255,.58)}
+.rain-card-assistant-root .rfj-stats{margin:0 0 8px;padding:8px 9px;border-radius:11px;border:1px solid rgba(255,255,255,.65);background:rgba(255,255,255,.28);font-size:12px;color:#62544c;line-height:1.5}
+.rain-card-assistant-root .rfj-stats-counts{display:flex;justify-content:space-between;gap:4px;font-weight:600;font-size:12px;color:#554740}
+.rain-card-assistant-root .rfj-stats-dist{margin-top:4px;font-size:12px;color:#6d5e56;line-height:1.45;word-break:break-word;overflow-wrap:anywhere}
+.rain-card-assistant-root .rfj-stats-line{margin-top:2px}
+.rain-card-assistant-root .rfj-vis-row{display:flex;gap:6px;align-items:center;margin-top:7px}
+.rain-card-assistant-root .rfj-vis-row .rfj-btn{padding:0 9px}
+.rain-card-assistant-root .rfj-sum-box{margin-top:8px;padding:8px;border-radius:12px;border:1px solid rgba(255,255,255,.65);background:rgba(255,255,255,.26)}
+.rain-card-assistant-root .rfj-sum-title{font-size:12px;font-weight:600;color:#5d4f48;margin-bottom:6px;display:flex;align-items:center;justify-content:space-between;gap:6px}
+.rain-card-assistant-root .rfj-sum-last-btn{height:24px;padding:0 8px;font-size:11px;border-radius:8px}
+.rain-card-assistant-root .rfj-chk-line{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;color:#5f5149;margin:4px 0;cursor:pointer}
+.rain-card-assistant-root .rfj-chk-child{padding-left:20px;margin:3px 0 6px;position:relative}
+.rain-card-assistant-root .rfj-chk-child::before{content:'└';position:absolute;left:7px;top:0;color:#8e7c72;font-size:12px;line-height:1.4}
+.rain-card-assistant-root .rfj-chk-child.rfj-child-disabled{opacity:.52}
+.rain-card-assistant-root .rfj-chk-left{display:flex;align-items:center;gap:6px;min-width:0}
+.rain-card-assistant-root .rfj-chk{accent-color:#b69a89;width:15px;height:15px;margin:0;cursor:pointer;flex:0 0 auto}
+.rain-card-assistant-root .rfj-num-mini{width:52px;height:26px;padding:0 6px;border-radius:8px;border:1px solid rgba(255,255,255,.72);background:rgba(255,255,255,.45);color:#514742;font-size:12px;text-align:center;outline:none}
+.rain-card-assistant-root .rfj-tag-row{display:flex;align-items:center;gap:6px;margin-top:6px}
+.rain-card-assistant-root .rfj-tag-label{font-size:12px;color:#5f5149;white-space:nowrap}
+.rain-card-assistant-root .rfj-tag-input{height:30px;font-size:12px}
+.rain-card-assistant-root .rfj-sum-exec-row{display:flex;gap:6px;align-items:center;margin-top:7px}
+.rain-card-assistant-root .rfj-sum-range-input{height:32px;font-size:12px}
+.rain-card-assistant-root .rfj-sum-open{height:32px;padding:0 10px;font-size:12px}
+.rain-card-assistant-root .rfj-bottom-bar{display:flex;align-items:center;justify-content:space-between;gap:7px;margin-top:9px;padding-top:8px;border-top:1px solid rgba(255,255,255,.55)}
+.rain-card-assistant-root .rfj-latest{flex:1;height:34px}
+.rain-card-assistant-root .rfj-settings-entry{height:34px;padding:0 11px}
+.rain-card-assistant-root .rfj-tip{margin-top:0;max-height:0;overflow:hidden;opacity:0;font-size:12px;color:rgba(99,81,72,.85);line-height:1.4;transition:opacity .22s ease,max-height .22s ease,margin-top .22s ease}
+.rain-card-assistant-root .rfj-tip.rfj-tip-visible{margin-top:8px;max-height:76px;opacity:1}
+.rain-card-assistant-root .rfj-search-entry{width:34px;min-width:34px;padding:0;display:grid;place-items:center}
+.rain-card-assistant-root .rfj-search-entry svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round}
+.rain-card-assistant-root .rfj-search{display:none}
+.rain-card-assistant-root.rfj-search-on .rfj-main,.rain-card-assistant-root.rfj-search-on .rfj-settings{display:none}
+.rain-card-assistant-root.rfj-search-on .rfj-search{display:block}
+.rain-card-assistant-root .rfj-search-top{display:flex;gap:7px;align-items:center;margin-bottom:8px}
+.rain-card-assistant-root .rfj-search-top .rfj-input{flex:1}
+.rain-card-assistant-root .rfj-search-modes{display:flex;gap:5px;margin:3px 0 8px}
+.rain-card-assistant-root .rfj-search-mode{flex:1;height:30px;font-size:12px}
+.rain-card-assistant-root .rfj-search-mode[aria-pressed=true]{background:rgba(255,255,255,.67);border-color:rgba(156,131,115,.45);font-weight:650}
+.rain-card-assistant-root .rfj-results{max-height:min(42vh,330px);overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y}
+.rain-card-assistant-root .rfj-result{display:block;width:100%;text-align:left;margin:0 0 6px;padding:9px;border:1px solid rgba(255,255,255,.53);border-radius:10px;white-space:normal;height:auto;background:rgba(255,255,252,.22)}
+.rain-card-assistant-root .rfj-result-actions{display:flex;justify-content:space-between;gap:6px;align-items:center;margin-top:7px}
+.rain-card-assistant-root .rfj-result-actions .rfj-btn{height:29px;font-size:12px}
+.rain-card-assistant-root .rfj-full{max-height:230px;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text;font-size:12px;line-height:1.65;border-radius:9px;border:1px solid rgba(255,255,255,.6);background:rgba(255,255,255,.24);padding:9px;margin-top:7px}
+.rain-card-assistant-root .rfj-filter{margin:0 0 8px;font-size:12px;color:#79695f}
+.rain-card-assistant-root .rfj-filter-toggle{display:flex;align-items:center;justify-content:space-between;width:100%;padding:7px 3px;height:auto;background:none;border:0;text-align:left;color:#6b5c54;font-size:12px;font-weight:600;cursor:pointer}
+.rain-card-assistant-root .rfj-filter-body{display:none;padding:7px 0 9px}
+.rain-card-assistant-root .rfj-filter.rfj-filter-open .rfj-filter-body{display:block}
+.rain-card-assistant-root .rfj-filter-arrow{font-size:12px;opacity:.7}
+.rain-card-assistant-root .rfj-filter-add{display:flex;gap:5px;margin-bottom:7px}
+.rain-card-assistant-root .rfj-filter-add .rfj-input{height:33px}
+.rain-card-assistant-root .rfj-filter-add .rfj-btn{height:33px}
+.rain-card-assistant-root .rfj-tag-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px}
+.rain-card-assistant-root .rfj-tag-col{border:1px solid rgba(255,255,255,.62);border-radius:11px;padding:7px 5px;min-width:0;min-height:76px;background:rgba(255,255,255,.15)}
+.rain-card-assistant-root .rfj-tag-col-title{font-size:12px;color:#806d63;text-align:center;margin-bottom:6px}
+.rain-card-assistant-root .rfj-tag-list{display:flex;flex-direction:column;gap:5px}
+.rain-card-assistant-root .rfj-tag-chip{display:flex;align-items:center;gap:2px;min-width:0;border-radius:9px;background:rgba(255,255,255,.38);border:1px solid rgba(255,255,255,.66);padding:0 2px 0 5px;touch-action:pan-y}
+.rain-card-assistant-root .rfj-tag-name{font-size:12px;color:#695c55;background:transparent;border:0;flex:1;min-width:0;overflow-wrap:anywhere;padding:8px 0;text-align:left;touch-action:pan-y}
+.rain-card-assistant-root .rfj-tag-delete{border:0;background:none;color:#9c7d77;font-size:16px;min-width:23px;height:30px;padding:0;cursor:pointer}
+.rain-card-assistant-root .rfj-filter-note{font-size:12px;line-height:1.4;opacity:.82;margin-top:7px}
+.rain-card-assistant-root .rfj-tag-edit{display:none;margin-top:7px;gap:5px}
+.rain-card-assistant-root .rfj-tag-edit.rfj-editing{display:flex}
+.rain-card-assistant-root .rfj-tag-edit .rfj-input{height:32px}
+.rain-card-assistant-root .rfj-tag-edit .rfj-btn{height:32px;padding:0 7px}
+.rain-card-assistant-root .rfj-result-id{font-size:12px;font-weight:650;color:#5e514b}
+.rain-card-assistant-root .rfj-result-role{font-size:12px;color:#9a8980;margin-left:6px}
+.rain-card-assistant-root .rfj-result-text{font-size:12px;color:#756963;line-height:1.5;display:block;margin-top:3px;overflow-wrap:anywhere}
+.rain-card-assistant-root .rfj-search-meta{font-size:12px;color:#85766e;line-height:1.4;margin:5px 0 7px}
+.rain-card-assistant-root .rfj-search-pages{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-top:7px}
+.rain-card-assistant-root .rfj-search-pages .rfj-btn{height:28px;padding:0 9px}
+.rain-card-assistant-root .rfj-settings{display:none}
+.rain-card-assistant-root.rfj-settings-on .rfj-main{display:none}
+.rain-card-assistant-root.rfj-settings-on .rfj-settings{display:block}
+.rain-card-assistant-root .rfj-setting-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:11px;font-weight:600;font-size:12px;color:#5d514d}
+.rain-card-assistant-root .rfj-back{padding:4px 9px;height:28px;font-size:12px}
+.rain-card-assistant-root .rfj-setting-label{display:flex;align-items:center;justify-content:space-between;font-size:12px;margin:10px 0 4px;color:#655850}
+.rain-card-assistant-root .rfj-range{width:100%;accent-color:#b69a89;touch-action:auto;display:block;height:25px}
+.rain-card-assistant-root .rfj-restore{width:100%;margin-top:10px}
+.rain-card-assistant-root .rfj-setting-hint{font-size:12px;color:#8b7e76;margin-top:9px;line-height:1.4}
+.rain-card-assistant-root .rfj-modal-backdrop{position:fixed;inset:0;z-index:2147482100;display:none;align-items:center;justify-content:center;padding:12px;background:rgba(48,39,34,.38);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);touch-action:auto;-webkit-user-select:auto;user-select:auto}
+.rain-card-assistant-root .rfj-modal-backdrop.rfj-modal-open{display:flex}
+.rain-card-assistant-root .rfj-modal{width:min(640px,96vw);height:min(90vh,780px);display:flex;flex-direction:column;padding:14px;border-radius:18px;border:1px solid rgba(255,255,255,.85);background:rgba(251,246,240,.97);box-shadow:0 14px 36px rgba(66,54,46,.24);color:#574e4b;font-size:12px;overflow:hidden}
+.rain-card-assistant-root .rfj-modal-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex:0 0 auto}
+.rain-card-assistant-root .rfj-modal-title{font-size:12px;font-weight:700;color:#4f433d}
+.rain-card-assistant-root .rfj-modal-clear{height:28px;padding:0 9px;font-size:12px}
+.rain-card-assistant-root .rfj-modal-textarea{width:100%;height:70px;min-height:70px;max-height:70px;resize:none;padding:8px 9px;border-radius:11px;border:1px solid rgba(176,145,129,.45);background:rgba(255,255,255,.8);color:#4f433d;font-size:12px;line-height:1.45;outline:none;font-family:inherit;-webkit-user-select:text;user-select:text;flex:0 0 auto}
+.rain-card-assistant-root .rfj-modal-textarea::placeholder{color:rgba(120,104,95,.55)}
+.rain-card-assistant-root .rfj-preview-wrap{display:none;flex:1 1 0;min-height:0;margin-top:8px;padding:9px;border-radius:12px;border:1px solid rgba(156,131,115,.35);background:rgba(255,255,255,.72);flex-direction:column;overflow:hidden}
+.rain-card-assistant-root .rfj-preview-wrap.rfj-preview-visible{display:flex}
+.rain-card-assistant-root .rfj-audit-box{margin-bottom:7px;padding:7px 9px;border-radius:10px;border:1px solid rgba(152,126,109,.35);background:rgba(255,255,255,.85);font-size:12px;line-height:1.45;flex:0 0 auto}
+.rain-card-assistant-root .rfj-audit-box.rfj-audit-ok{border-color:rgba(79,138,85,.45);background:rgba(238,249,238,.94);color:#26532b}
+.rain-card-assistant-root .rfj-audit-box.rfj-audit-warn{border-color:rgba(196,102,52,.55);background:rgba(254,242,235,.96);color:#7c2f0c}
+.rain-card-assistant-root .rfj-audit-top{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:4px}
+.rain-card-assistant-root .rfj-audit-source{font-size:11px;opacity:.88}
+.rain-card-assistant-root .rfj-preview-mode-group{display:inline-flex;gap:4px;align-items:center}
+.rain-card-assistant-root .rfj-preview-mode-btn{height:24px;padding:0 8px;font-size:11px;border-radius:7px}
+.rain-card-assistant-root .rfj-preview-mode-btn[aria-pressed=true]{background:rgba(182,154,137,.28);border-color:rgba(138,108,89,.6);font-weight:650}
+.rain-card-assistant-root .rfj-audit-summary{font-weight:600;word-break:break-word}
+.rain-card-assistant-root .rfj-audit-note{margin-top:3px;font-size:11px;opacity:.85;word-break:break-word}
+.rain-card-assistant-root .rfj-preview-search-row{display:flex;gap:5px;align-items:center;margin-bottom:8px;flex:0 0 auto;flex-wrap:nowrap}
+.rain-card-assistant-root .rfj-preview-search{flex:1 1 auto;min-width:90px;height:30px;font-size:12px}
+.rain-card-assistant-root .rfj-preview-search-clear{height:30px;padding:0 8px;font-size:12px;border-radius:9px;flex:0 0 auto}
+.rain-card-assistant-root .rfj-preview-count{font-size:12px;font-weight:600;color:#3d2f28;white-space:nowrap;padding:0 2px;flex:0 0 auto}
+.rain-card-assistant-root .rfj-preview-nav-group{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto}
+.rain-card-assistant-root .rfj-preview-nav-btn{width:28px;min-width:28px;height:30px;padding:0;font-size:13px;font-weight:700;color:#2a1d17;background:rgba(218,192,172,.65);border:1px solid rgba(118,86,66,.65);border-radius:8px;display:inline-grid;place-items:center;line-height:1;flex:0 0 auto}
+.rain-card-assistant-root .rfj-preview-nav-btn:hover:not(:disabled){background:rgba(198,166,142,.88);color:#1a110d}
+.rain-card-assistant-root .rfj-preview-nav-btn:disabled{color:#77655b;background:rgba(235,225,217,.45);border-color:rgba(155,134,120,.32);opacity:.65}
+.rain-card-assistant-root .rfj-preview-sections{flex:1 1 0;min-height:0;overflow-y:scroll;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;display:block;padding-right:4px;scrollbar-width:auto}
+.rain-card-assistant-root .rfj-preview-sections::-webkit-scrollbar{width:8px}
+.rain-card-assistant-root .rfj-preview-sections::-webkit-scrollbar-thumb{background:rgba(124,96,79,.6);border-radius:999px}
+.rain-card-assistant-root .rfj-preview-sections::-webkit-scrollbar-track{background:rgba(255,255,255,.42);border-radius:999px}
+.rain-card-assistant-root .rfj-sec-item{display:block;width:100%;margin:0 0 6px;border:1px solid rgba(152,126,109,.42);border-radius:10px;background:rgba(255,255,255,.88);overflow:hidden}
+.rain-card-assistant-root .rfj-sec-item:last-child{margin-bottom:0}
+.rain-card-assistant-root .rfj-sec-item.rfj-sec-range{border-color:rgba(150,102,72,.75);background:rgba(252,243,234,.96)}
+.rain-card-assistant-root .rfj-sec-header{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;height:34px;min-height:34px;margin:0;border:0;background:transparent;padding:0 10px;font-size:12px;font-weight:600;color:#42342d;cursor:pointer;text-align:left}
+.rain-card-assistant-root .rfj-sec-header:hover{background:rgba(176,145,129,.15)}
+.rain-card-assistant-root .rfj-sec-title-wrap{display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rain-card-assistant-root .rfj-sec-arrow{font-size:13px;font-weight:700;color:#33241d;flex:0 0 auto;width:14px;text-align:center}
+.rain-card-assistant-root .rfj-sec-badge{font-size:12px;font-weight:600;color:#58473e;white-space:nowrap;flex:0 0 auto}
+.rain-card-assistant-root .rfj-sec-body{display:none;max-height:230px;overflow-y:scroll;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;padding:9px 10px;border-top:1px solid rgba(152,126,109,.28);background:rgba(255,255,255,.95);font-size:12px;line-height:1.58;color:#42342d;white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;scrollbar-width:auto}
+.rain-card-assistant-root .rfj-sec-item.rfj-sec-open > .rfj-sec-body{display:block}
+.rain-card-assistant-root .rfj-sec-body::-webkit-scrollbar{width:8px}
+.rain-card-assistant-root .rfj-sec-body::-webkit-scrollbar-thumb{background:rgba(124,96,79,.55);border-radius:999px}
+.rain-card-assistant-root .rfj-sec-body::-webkit-scrollbar-track{background:rgba(255,255,255,.4);border-radius:999px}
+.rain-card-assistant-root .rfj-preview-empty{padding:18px 12px;text-align:center;color:#6c5b52;font-size:12px}
+.rain-card-assistant-root mark.rfj-hit{background:rgba(235,180,102,.55);color:#352822;padding:0 1px;border-radius:2px}
+.rain-card-assistant-root mark.rfj-hit.rfj-hit-active{background:rgba(218,108,56,.88);color:#fff;font-weight:650}
+.rain-card-assistant-root .rfj-modal-status{margin-top:8px;font-size:12px;color:#68574e;line-height:1.4;flex:0 0 auto}
+.rain-card-assistant-root .rfj-modal-footer{display:flex;justify-content:flex-end;gap:8px;margin-top:10px;flex:0 0 auto}
+.rain-card-assistant-root .rfj-bg-progress{position:fixed;right:14px;bottom:16px;z-index:2147482150;display:none;align-items:center;gap:8px;padding:8px 13px;border-radius:999px;border:1px solid rgba(255,255,255,.85);background:rgba(250,245,238,.94);box-shadow:0 8px 24px rgba(66,54,46,.18);color:#53453e;font-size:12px;font-weight:600;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);pointer-events:auto}
+.rain-card-assistant-root .rfj-bg-progress.rfj-bg-visible{display:inline-flex}
+.rain-card-assistant-root .rfj-bg-dot{width:8px;height:8px;border-radius:50%;background:#b67e59;flex:0 0 auto;animation:rfjPulse 1.2s ease-in-out infinite}
+@keyframes rfjPulse{0%,100%{opacity:.35;transform:scale(.86)}50%{opacity:1;transform:scale(1.12)}}
+.rain-card-assistant-root .rfj-res-backdrop{position:fixed;inset:0;z-index:2147482200;display:none;align-items:center;justify-content:center;padding:12px;background:rgba(48,39,34,.42);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);touch-action:auto;-webkit-user-select:auto;user-select:auto}
+.rain-card-assistant-root .rfj-res-backdrop.rfj-res-open{display:flex}
+.rain-card-assistant-root .rfj-res-modal{width:min(520px,94vw);max-height:86vh;display:flex;flex-direction:column;padding:15px;border-radius:18px;border:1px solid rgba(255,255,255,.88);background:rgba(251,246,240,.98);box-shadow:0 16px 40px rgba(56,44,37,.28);color:#50443e;font-size:12px;overflow:hidden}
+.rain-card-assistant-root .rfj-res-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex:0 0 auto}
+.rain-card-assistant-root .rfj-res-title{font-size:14px;font-weight:700;color:#42352f}
+.rain-card-assistant-root .rfj-res-x{width:28px;height:28px;padding:0;font-size:16px;line-height:1;border-radius:9px}
+.rain-card-assistant-root .rfj-res-banner{padding:10px 11px;border-radius:12px;border:1px solid rgba(152,126,109,.35);margin-bottom:10px;flex:0 0 auto;max-height:30vh;overflow-y:auto;line-height:1.5}
+.rain-card-assistant-root .rfj-res-banner.rfj-res-ok{border-color:rgba(79,138,85,.45);background:rgba(238,249,238,.95);color:#234f28}
+.rain-card-assistant-root .rfj-res-banner.rfj-res-err{border-color:rgba(196,86,46,.52);background:rgba(254,241,234,.97);color:#7b280b}
+.rain-card-assistant-root .rfj-res-headline{font-size:13px;font-weight:700;margin-bottom:3px}
+.rain-card-assistant-root .rfj-res-subline{font-size:12px;font-weight:550;word-break:break-word}
+.rain-card-assistant-root .rfj-res-details{margin-top:6px;padding-top:6px;border-top:1px dashed rgba(120,98,84,.25);font-size:11.5px;opacity:.92;word-break:break-word;white-space:pre-wrap}
+.rain-card-assistant-root .rfj-res-collapse{border:1px solid rgba(152,126,109,.38);border-radius:12px;background:rgba(255,255,255,.78);display:flex;flex-direction:column;min-height:0;flex:0 1 auto;overflow:hidden}
+.rain-card-assistant-root .rfj-res-collapse.rfj-res-expanded{flex:0 1 auto}
+.rain-card-assistant-root .rfj-res-collapse-btn{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:36px;padding:7px 11px;border:0;background:transparent;color:#4a3c35;font-size:12px;font-weight:600;cursor:pointer;text-align:left;flex:0 0 auto}
+.rain-card-assistant-root .rfj-res-collapse-btn:hover{background:rgba(176,145,129,.12)}
+.rain-card-assistant-root .rfj-res-collapse-left{display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rain-card-assistant-root .rfj-res-collapse-arrow{font-size:12px;width:12px;flex:0 0 auto}
+.rain-card-assistant-root .rfj-res-collapse-body{display:none;flex:0 1 auto;min-height:0;flex-direction:column;border-top:1px solid rgba(152,126,109,.25);background:rgba(255,255,255,.94)}
+.rain-card-assistant-root .rfj-res-collapse.rfj-res-expanded .rfj-res-collapse-body{display:flex}
+.rain-card-assistant-root .rfj-res-content-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid rgba(152,126,109,.18);background:rgba(250,245,238,.65);flex:0 0 auto}
+.rain-card-assistant-root .rfj-res-content-hint{font-size:11px;color:#78675d}
+.rain-card-assistant-root .rfj-res-copy{height:25px;padding:0 9px;font-size:11px;border-radius:8px}
+.rain-card-assistant-root .rfj-res-content{flex:0 1 auto;min-height:0;max-height:min(40vh,340px);overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;touch-action:pan-y;padding:10px 11px;font-size:12px;line-height:1.6;color:#3f322c;white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}
+.rain-card-assistant-root .rfj-res-footer{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:7px;margin-top:11px;flex:0 0 auto}
+@media (prefers-reduced-motion:reduce){.rain-card-assistant-root .rfj-tip{transition:none}.rain-card-assistant-root .rfj-bg-dot{animation:none}}
+
+
+/* ───────── 新增：底部中间 页面切换（首页 / 搜索） ───────── */
+.rain-card-assistant-root .rfj-tabbar{display:flex;gap:4px;margin-top:8px;padding:3px;border-radius:12px;border:1px solid rgba(255,255,255,.68);background:rgba(255,255,255,.26);box-shadow:inset 0 1px rgba(255,255,255,.5)}
+.rain-card-assistant-root .rfj-tab{flex:1;height:30px;border:0;border-radius:9px;background:transparent;color:#8a7a70;font-size:12px;font-weight:600;cursor:pointer;transition:background .18s ease,color .18s ease,box-shadow .18s ease}
+.rain-card-assistant-root .rfj-tab[aria-pressed="true"]{background:rgba(255,255,255,.78);color:#4f423c;box-shadow:0 1px 5px rgba(120,100,88,.2)}
+
+/* 面板高度自适应，手机上正文区域内部滚动 */
+.rain-card-assistant-root .rfj-panel{max-height:calc(100vh - 24px)}
+.rain-card-assistant-root .rfj-main,
+.rain-card-assistant-root .rfj-search,
+.rain-card-assistant-root .rfj-settings{max-height:calc(100vh - 96px);overflow-y:auto;overscroll-behavior:contain}
+
+/* 搜索结果里的完整原文块 */
+.rain-card-assistant-root .rfj-full{margin-top:6px;padding:8px;border-radius:9px;border:1px solid rgba(255,255,255,.5);background:rgba(255,255,255,.34);font-size:12px;line-height:1.55;color:#5f524b;white-space:pre-wrap;overflow-wrap:anywhere;max-height:min(38vh,300px);overflow-y:auto;-webkit-user-select:text;user-select:text}

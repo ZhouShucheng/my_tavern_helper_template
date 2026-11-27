@@ -1,4 +1,5 @@
 import assistantCss from './style.css?raw';
+import panelCss from './panel.css?raw';
 import { createApp } from 'vue';
 import { createPinia } from 'pinia';
 import App from './App.vue';
@@ -29,7 +30,11 @@ function injectHostStyles() {
   const doc = getHostDocument();
   if (!doc) return 0;
 
-  const css = typeof assistantCss === 'string' ? assistantCss : String(assistantCss ?? '');
+  const cssText = [assistantCss, panelCss]
+    .map(item => (typeof item === 'string' ? item : String(item ?? '')))
+    .filter(Boolean)
+    .join('\n');
+  const css = cssText;
   if (!css) {
     console.warn('[玩卡助手] 样式文本为空，样式可能无法生效');
     return 0;
@@ -208,9 +213,22 @@ function selfCheck(settings: ReturnType<typeof useSettingsStore>) {
     issues.push(`样式内容异常（${(styleEl.textContent || '').length} 字符）`);
   }
 
-  const ball = doc.querySelector(`#${APP_ID} .rain-float-ball`) as HTMLElement | null;
+  const ball = doc.querySelector(`#${APP_ID} .rfj-ball`) as HTMLElement | null;
+  const rootEl = doc.querySelector(`#${APP_ID} .rain-card-assistant-root`) as HTMLElement | null;
+  if (!rootEl) {
+    issues.push('面板根节点不存在');
+  } else {
+    try {
+      if (win.getComputedStyle(rootEl).position !== 'fixed') {
+        issues.push('面板根节点未定位（position 不是 fixed），panel.css 可能没注入');
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
   if (settings.data.hideFloatingBall) {
-    issues.push('悬浮球被设置隐藏（hideFloatingBall=true）');
+    // 悬浮球被用户主动隐藏，不算异常
   } else if (!ball) {
     issues.push('悬浮球节点不存在');
   } else {
@@ -218,9 +236,6 @@ function selfCheck(settings: ReturnType<typeof useSettingsStore>) {
       const cs = win.getComputedStyle(ball);
       if (cs.display === 'none' || cs.visibility === 'hidden') {
         issues.push(`悬浮球不可见（display=${cs.display}, visibility=${cs.visibility}）`);
-      }
-      if (cs.position !== 'fixed') {
-        issues.push(`悬浮球未定位（position=${cs.position}），CSS 可能未生效`);
       }
       const rect = ball.getBoundingClientRect();
       // 只在能测量到真实尺寸时才判断（某些环境没有布局引擎，量出来全是 0）

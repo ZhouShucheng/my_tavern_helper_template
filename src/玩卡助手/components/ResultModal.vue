@@ -2,157 +2,136 @@
 import { ref, computed } from 'vue';
 import { useRuntimeStore } from '../stores/runtime';
 import { placeSummaryAtTargetFloor } from '../core/summary-runner';
+import { stabilizedLocateFloor } from '../core/floor';
 
 const runtime = useRuntimeStore();
-const activeView = ref<'result' | 'snapshot'>('result');
+const expanded = ref(false);
 const targetFloorInput = ref('');
 const isInserting = ref(false);
+const isLocating = ref(false);
 
+const text = computed(() => runtime.summaryStatus.resultText || '');
 const snapshot = computed(() => runtime.lastCapturedRequest);
-const audit = computed(() => snapshot.value?.audit);
 
-async function handleInsertFloor() {
-  const target = parseInt(targetFloorInput.value.trim(), 10);
-  const text = runtime.summaryStatus.resultText;
-  if (!text) {
+const headline = computed(() => {
+  if (runtime.summaryStatus.stage === 'error') return '总结生成失败';
+  return '总结生成成功';
+});
+
+const subline = computed(() => {
+  const len = text.value.length;
+  const time = snapshot.value?.timeStr ? ` · ${snapshot.value.timeStr}` : '';
+  return `共 ${len} 字${time}`;
+});
+
+const details = computed(() => {
+  const audit = snapshot.value?.audit;
+  if (!audit) return '';
+  return `${audit.ok ? '标签校验正常' : '标签校验异常'}${audit.summary ? ' · ' + audit.summary : ''}`;
+});
+
+function copyText() {
+  if (!text.value) return;
+  try {
+    (globalThis as any).navigator?.clipboard?.writeText(text.value);
+    toastr?.success?.('已复制总结内容');
+  } catch {
+    toastr?.warning?.('复制失败，请手动选择文本');
+  }
+}
+
+async function insertToFloor() {
+  if (!text.value) {
     toastr?.warning?.('总结内容为空，无法插入');
     return;
   }
+  const target = parseInt(targetFloorInput.value.trim(), 10);
   isInserting.value = true;
   try {
-    const res = await placeSummaryAtTargetFloor(isNaN(target) ? 999999 : target, text);
-    toastr?.success?.(`已成功将总结插入至楼层 #${res.insertedFloorId}`);
+    const res = await placeSummaryAtTargetFloor(isNaN(target) ? 999999 : target, text.value);
+    toastr?.success?.(`已插入到第 ${res.insertedFloorId} 楼`);
     runtime.isResultModalOpen = false;
   } catch (err: any) {
-    toastr?.error?.(`插入楼层失败: ${err?.message || err}`);
+    toastr?.error?.(`插入失败：${err?.message || err}`);
   } finally {
     isInserting.value = false;
   }
 }
 
-function handleCopyResult() {
-  if (!runtime.summaryStatus.resultText) return;
-  navigator.clipboard.writeText(runtime.summaryStatus.resultText);
-  toastr?.success?.('总结结果已复制到剪贴板');
+async function jumpToInserted() {
+  const floor = snapshot.value?.insertedFloorId ?? null;
+  if (floor === null) {
+    toastr?.warning?.('还没有可跳转的总结楼层');
+    return;
+  }
+  isLocating.value = true;
+  try {
+    runtime.setPanelOpen(false);
+    runtime.isResultModalOpen = false;
+    stabilizedLocateFloor(floor, -100);
+  } finally {
+    isLocating.value = false;
+  }
 }
 </script>
 
 <template>
   <div
-    v-if="runtime.isResultModalOpen"
-    class="fixed inset-0 z-[100000] flex items-center justify-center p-3 bg-black/75 backdrop-blur-sm"
+    class="rfj-res-backdrop"
+    :class="{ 'rfj-res-open': runtime.isResultModalOpen }"
+    role="dialog"
+    aria-modal="true"
+    aria-label="总结结果"
+    @click.self="runtime.isResultModalOpen = false"
   >
-    <div class="w-full max-w-2xl bg-slate-900 border border-slate-700/80 rounded-xl shadow-2xl flex flex-col max-h-[85vh] overflow-hidden text-slate-100">
-      <!-- 弹窗顶栏 -->
-      <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800 bg-slate-900/90">
-        <div class="flex items-center gap-2">
-          <span class="text-base font-semibold">📊 总结生成结果与实发审查</span>
-          <span v-if="snapshot" class="text-xs px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800/60">
-            {{ snapshot.timeStr }}
+    <div class="rfj-res-modal">
+      <div class="rfj-res-header">
+        <span class="rfj-res-title">总结结果</span>
+        <button type="button" class="rfj-btn rfj-res-x" aria-label="关闭结果弹窗" @click="runtime.isResultModalOpen = false">×</button>
+      </div>
+
+      <div class="rfj-res-banner">
+        <div class="rfj-res-headline">{{ headline }}</div>
+        <div class="rfj-res-subline">{{ subline }}</div>
+        <div class="rfj-res-details">{{ details }}</div>
+      </div>
+
+      <div class="rfj-res-collapse" :class="{ 'rfj-res-expanded': expanded }">
+        <button type="button" class="rfj-res-collapse-btn" :aria-expanded="expanded" @click="expanded = !expanded">
+          <span class="rfj-res-collapse-left">
+            <span class="rfj-res-collapse-arrow">{{ expanded ? '▾' : '▸' }}</span>
+            <span class="rfj-res-collapse-label">总结生成内容</span>
           </span>
+          <span class="rfj-res-collapse-hint">{{ expanded ? '点击收起' : '点击展开' }}</span>
+        </button>
+        <div class="rfj-res-collapse-body">
+          <div class="rfj-res-content-bar">
+            <span class="rfj-res-content-hint">可复制后自行粘贴</span>
+            <button type="button" class="rfj-btn rfj-res-copy" @click="copyText">复制内容</button>
+          </div>
+          <div class="rfj-res-content">{{ text || '（无返回内容）' }}</div>
         </div>
-        <button
-          class="text-slate-400 hover:text-white p-1 rounded-lg text-lg transition-colors"
-          @click="runtime.isResultModalOpen = false"
-        >
-          ✕
+      </div>
+
+      <div class="rfj-row" style="margin-top: 9px">
+        <input
+          v-model="targetFloorInput"
+          class="rfj-input"
+          type="number"
+          placeholder="插入到指定楼层（留空=末尾）"
+          aria-label="插入目标楼层"
+        />
+        <button type="button" class="rfj-btn rfj-btn-primary" :disabled="isInserting" @click="insertToFloor">
+          {{ isInserting ? '插入中…' : '插入' }}
         </button>
       </div>
 
-      <!-- 视图切换栏 -->
-      <div class="flex border-b border-slate-800 bg-slate-950/40 px-4 pt-2 gap-4 text-xs font-medium">
-        <button
-          class="pb-2 border-b-2 transition-colors"
-          :class="activeView === 'result' ? 'border-cyan-500 text-cyan-400' : 'border-transparent text-slate-400 hover:text-slate-300'"
-          @click="activeView = 'result'"
-        >
-          生成的总结文本
+      <div class="rfj-res-footer">
+        <button type="button" class="rfj-btn rfj-res-snapshot" :disabled="!snapshot" @click="runtime.isResultModalOpen = false">
+          上次实发
         </button>
-        <button
-          class="pb-2 border-b-2 transition-colors flex items-center gap-1.5"
-          :class="activeView === 'snapshot' ? 'border-cyan-500 text-cyan-400' : 'border-transparent text-slate-400 hover:text-slate-300'"
-          @click="activeView = 'snapshot'"
-        >
-          <span>完整实发抓包审计</span>
-          <span
-            v-if="audit"
-            class="text-[10px] px-1.5 py-0.2 rounded font-mono"
-            :class="!audit.ok ? 'bg-rose-900 text-rose-300' : 'bg-emerald-900 text-emerald-300'"
-          >
-            {{ !audit.ok ? '异常' : '正常' }}
-          </span>
-        </button>
-      </div>
-
-      <!-- 内容区 -->
-      <div class="p-4 flex-1 overflow-y-auto space-y-3.5 text-xs">
-        <!-- 总结文本视图 -->
-        <div v-if="activeView === 'result'" class="space-y-3">
-          <div class="flex justify-between items-center">
-            <span class="text-slate-400">生成的回复内容：</span>
-            <button
-              class="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-xs transition-colors border border-slate-700"
-              @click="handleCopyResult"
-            >
-              📋 复制文本
-            </button>
-          </div>
-          <div class="p-3 bg-slate-950/70 rounded-lg border border-slate-800 text-slate-200 leading-relaxed font-sans whitespace-pre-wrap select-text max-h-[360px] overflow-y-auto">
-            {{ runtime.summaryStatus.resultText || '（无返回内容）' }}
-          </div>
-
-          <!-- 插入楼层功能条 -->
-          <div class="pt-2 border-t border-slate-800/80 flex items-center gap-2">
-            <span class="text-slate-400 shrink-0">插入到指定楼层:</span>
-            <input
-              v-model="targetFloorInput"
-              type="number"
-              placeholder="留空默认插在最新末尾"
-              class="flex-1 px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-200"
-            />
-            <button
-              class="px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-white font-medium rounded-lg transition-colors"
-              :disabled="isInserting"
-              @click="handleInsertFloor"
-            >
-              {{ isInserting ? '插入中...' : '确认插入' }}
-            </button>
-          </div>
-        </div>
-
-        <!-- 抓包审计视图 -->
-        <div v-else-if="activeView === 'snapshot'" class="space-y-3">
-          <div v-if="!snapshot" class="py-8 text-center text-slate-500">
-            暂无实发抓包记录
-          </div>
-          <div v-else class="space-y-3">
-            <div class="p-2.5 rounded-lg bg-slate-800/60 border border-slate-700/60 text-[11px] text-slate-300 space-y-1">
-              <div>抓包来源: <span class="text-cyan-400">{{ snapshot.sourceLabel }}</span></div>
-              <div>抓包说明: <span class="text-slate-400">{{ snapshot.noteText }}</span></div>
-              <div v-if="audit?.summary" class="font-mono font-semibold pt-1" :class="!audit.ok ? 'text-rose-400' : 'text-emerald-400'">
-                {{ audit.summary }}
-              </div>
-            </div>
-
-            <!-- 分段列表 -->
-            <div class="space-y-2">
-              <div
-                v-for="(sec, idx) in snapshot.sections"
-                :key="idx"
-                class="p-2.5 rounded-lg border text-[11px] space-y-1 transition-all"
-                :class="sec.isRange ? 'bg-cyan-950/30 border-cyan-700/60' : 'bg-slate-950/40 border-slate-800'"
-              >
-                <div class="flex justify-between items-center text-slate-400">
-                  <span class="font-medium text-slate-200">[{{ idx + 1 }}] {{ sec.title }}</span>
-                  <span class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px]">{{ sec.badge }}</span>
-                </div>
-                <div class="text-slate-300 font-mono text-[10.5px] line-clamp-4 hover:line-clamp-none transition-all cursor-pointer whitespace-pre-wrap select-text">
-                  {{ sec.content }}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <button type="button" class="rfj-btn rfj-res-jump" :disabled="isLocating" @click="jumpToInserted">跳转该楼层</button>
+        <button type="button" class="rfj-btn rfj-res-close" @click="runtime.isResultModalOpen = false">关闭</button>
       </div>
     </div>
   </div>

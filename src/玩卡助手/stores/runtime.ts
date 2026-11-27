@@ -5,7 +5,7 @@ export const useRuntimeStore = defineStore('rain-card-runtime', {
   state: () => ({
     // 基础 UI 面板与视图控制
     isPanelOpen: false,
-    activeTab: 'floor' as 'floor' | 'search' | 'summary',
+    activeTab: 'home' as 'home' | 'search' | 'settings',
     
     // 楼层跳转相关
     maxFloorId: 0,
@@ -40,6 +40,9 @@ export const useRuntimeStore = defineStore('rain-card-runtime', {
     // 总结结果确认浮窗
     isResultModalOpen: false,
     isSettingsModalOpen: false,
+    // 总结区间弹窗（必须挂在面板外面，否则会被面板的 backdrop-filter 限制定位）
+    isSummaryModalOpen: false,
+    summaryRange: '',
   }),
   actions: {
     setPanelOpen(open: boolean) {
@@ -48,7 +51,7 @@ export const useRuntimeStore = defineStore('rain-card-runtime', {
     togglePanel() {
       this.isPanelOpen = !this.isPanelOpen;
     },
-    setActiveTab(tab: 'floor' | 'search' | 'summary') {
+    setActiveTab(tab: 'home' | 'search' | 'settings') {
       this.activeTab = tab;
     },
     setSummaryStatus(status: Partial<GenerateStatus>) {
