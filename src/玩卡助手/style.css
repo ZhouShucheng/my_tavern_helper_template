@@ -1,0 +1,24 @@
+@import 'tailwindcss';
+
+/*
+ * Tailwind v4 默认只扫描当前 CSS 文件所在目录及其子目录。
+ * 显式声明内容来源，确保 Vue 组件里的工具类都能被提取。
+ */
+@source './**/*.{vue,ts,js}';
+@source '../../src/玩卡助手/**/*.{vue,ts,js}';
+
+/*
+ * 玩卡助手挂在酒馆宿主页面（不是独立 iframe 文档）上，
+ * 因此这里用带命名空间的 preflight 替代，避免 Tailwind 的全局
+ * preflight 重置掉酒馆自身的样式。
+ */
+@layer base {
+  .rain-card-assistant-root,
+  .rain-card-assistant-root *,
+  .rain-card-assistant-root *::before,
+  .rain-card-assistant-root *::after,
+  #rain-floor-jump-wand-item,
+  #rain-floor-jump-wand-item * {
+    box-sizing: border-box;
+  }
+}
