@@ -1,4 +1,5 @@
 import { DEFAULT_SUMMARY_TAG } from '../types';
+import { getHostDocument, getHostWindow } from './host';
 
 export function clampNumber(value: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, value));
@@ -144,13 +145,14 @@ export async function copyTextSafe(text: string): Promise<boolean> {
     // fallback
   }
   try {
-    const ta = document.createElement('textarea');
+    const hdoc = getHostDocument();
+    const ta = hdoc.createElement('textarea');
     ta.value = s;
     ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
-    document.body.appendChild(ta);
+    hdoc.body.appendChild(ta);
     ta.focus();
     ta.select();
-    const ok = document.execCommand('copy');
+    const ok = hdoc.execCommand('copy');
     ta.remove();
     return !!ok;
   } catch {
@@ -158,6 +160,5 @@ export async function copyTextSafe(text: string): Promise<boolean> {
   }
 }
 
-export function getHostWindow(): Window {
-  return window.parent && window.parent !== window ? window.parent : window;
-}
+/** 兼容旧引用：统一转发到 core/host 的实现 */
+export { getHostWindow, getHostDocument };

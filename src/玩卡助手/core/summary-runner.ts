@@ -171,7 +171,7 @@ export async function placeSummaryAtTargetFloor(
       },
     );
     await waitForChatDomSettled(insertedFloorId, 1200);
-    return { insertedFloorId, insertedAtEnd };
+    return { insertedFloorId, insertedAtEnd: insertAtEnd };
   }
 
   if (Array.isArray(ctx?.chat)) {
@@ -198,7 +198,7 @@ export async function placeSummaryAtTargetFloor(
       await ctx.printMessages();
     }
     await waitForChatDomSettled(insertedFloorId, 1200);
-    return { insertedFloorId, insertedAtEnd };
+    return { insertedFloorId, insertedAtEnd: insertAtEnd };
   }
 
   throw new Error('当前环境不支持将总结内容插入至指定楼层');

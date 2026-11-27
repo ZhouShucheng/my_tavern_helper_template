@@ -1,12 +1,13 @@
 import { HIDDEN_RANGE_ATTR } from '../types';
 import type { FloorStats, RangeBounds, ViewportAnchor } from '../types';
 import { clampNumber, compressRanges } from './utils';
+import { getHostDocument, getHostWindow } from './host';
 
 const locateTimers = new Set<number>();
 let locateToken = 0;
 
 export function getChatContainer(): HTMLElement | null {
-  return document.querySelector('#chat');
+  return getHostDocument().querySelector('#chat');
 }
 
 export function getMesIdFromElement(el: Element | null): number | null {
@@ -25,7 +26,7 @@ export function findMessageElement(id: number): HTMLElement | null {
 
 export function cancelLocateCalibration(): void {
   locateToken++;
-  for (const tid of locateTimers) window.clearTimeout(tid);
+  for (const tid of locateTimers) getHostWindow().clearTimeout(tid);
   locateTimers.clear();
 }
 
@@ -37,9 +38,9 @@ export function instantLocate(el: HTMLElement | null, offsetFromTop = 12): boole
   if (rect.height === 0 && rect.width === 0) return false;
   const target = Math.max(0, chat.scrollTop + rect.top - chatRect.top - offsetFromTop);
   const old = chat.style.scrollBehavior;
-  const oldDoc = document.documentElement.style.scrollBehavior;
+  const oldDoc = getHostDocument().documentElement.style.scrollBehavior;
   chat.style.scrollBehavior = 'auto';
-  document.documentElement.style.scrollBehavior = 'auto';
+  getHostDocument().documentElement.style.scrollBehavior = 'auto';
   try {
     $(chat).stop(true, true);
   } catch {
@@ -47,7 +48,7 @@ export function instantLocate(el: HTMLElement | null, offsetFromTop = 12): boole
   }
   chat.scrollTop = target;
   chat.style.scrollBehavior = old;
-  document.documentElement.style.scrollBehavior = oldDoc;
+  getHostDocument().documentElement.style.scrollBehavior = oldDoc;
   return true;
 }
 
@@ -66,9 +67,9 @@ export function stabilizedLocate(floorId: number, offsetFromTop = 12): void {
     if (Math.abs(delta) > 3) {
       const target = Math.max(0, chat.scrollTop + delta);
       const old = chat.style.scrollBehavior;
-      const oldDoc = document.documentElement.style.scrollBehavior;
+      const oldDoc = getHostDocument().documentElement.style.scrollBehavior;
       chat.style.scrollBehavior = 'auto';
-      document.documentElement.style.scrollBehavior = 'auto';
+      getHostDocument().documentElement.style.scrollBehavior = 'auto';
       try {
         $(chat).stop(true, true);
       } catch {
@@ -76,14 +77,14 @@ export function stabilizedLocate(floorId: number, offsetFromTop = 12): void {
       }
       chat.scrollTop = target;
       chat.style.scrollBehavior = old;
-      document.documentElement.style.scrollBehavior = oldDoc;
+      getHostDocument().documentElement.style.scrollBehavior = oldDoc;
     }
     return true;
   };
   instantLocate(findMessageElement(floorId), offsetFromTop);
-  window.requestAnimationFrame(() => alignOnce());
+  getHostWindow().requestAnimationFrame(() => alignOnce());
   for (const ms of [60, 180, 400, 750]) {
-    const tid = window.setTimeout(() => {
+    const tid = getHostWindow().setTimeout(() => {
       locateTimers.delete(tid);
       alignOnce();
     }, ms);
@@ -104,9 +105,9 @@ export function stabilizedLocateLatest(latestId: number | null): void {
       const rect = el.getBoundingClientRect();
       if (rect.height > 0 || rect.width > 0) {
         const old = chat.style.scrollBehavior;
-        const oldDoc = document.documentElement.style.scrollBehavior;
+        const oldDoc = getHostDocument().documentElement.style.scrollBehavior;
         chat.style.scrollBehavior = 'auto';
-        document.documentElement.style.scrollBehavior = 'auto';
+        getHostDocument().documentElement.style.scrollBehavior = 'auto';
         try {
           $(chat).stop(true, true);
         } catch {
@@ -118,16 +119,16 @@ export function stabilizedLocateLatest(latestId: number | null): void {
           chat.scrollTop = Math.max(0, chat.scrollTop + rect.top - chatRect.top - 12);
         }
         chat.style.scrollBehavior = old;
-        document.documentElement.style.scrollBehavior = oldDoc;
+        getHostDocument().documentElement.style.scrollBehavior = oldDoc;
         return;
       }
     }
     chat.scrollTop = Math.max(0, chat.scrollHeight - chat.clientHeight);
   };
   alignLatest();
-  window.requestAnimationFrame(() => alignLatest());
+  getHostWindow().requestAnimationFrame(() => alignLatest());
   for (const ms of [80, 220, 450, 800]) {
-    const tid = window.setTimeout(() => {
+    const tid = getHostWindow().setTimeout(() => {
       locateTimers.delete(tid);
       alignLatest();
     }, ms);
@@ -140,14 +141,14 @@ export async function waitForFloorInDom(floorId: number, timeoutMs = 1500): Prom
   while (Date.now() < deadline) {
     const el = findMessageElement(floorId);
     if (el?.isConnected) return el;
-    await new Promise(r => window.setTimeout(r, 45));
+    await new Promise(r => getHostWindow().setTimeout(r, 45));
   }
   return findMessageElement(floorId);
 }
 
 export async function waitForChatDomSettled(targetId: number | null, maxWaitMs = 1200): Promise<void> {
-  await new Promise<void>(r => window.requestAnimationFrame(() => window.requestAnimationFrame(() => r())));
-  await new Promise(r => window.setTimeout(r, 80));
+  await new Promise<void>(r => getHostWindow().requestAnimationFrame(() => getHostWindow().requestAnimationFrame(() => r())));
+  await new Promise(r => getHostWindow().setTimeout(r, 80));
   const deadline = Date.now() + maxWaitMs;
   while (Date.now() < deadline) {
     const chat = getChatContainer();
@@ -156,7 +157,7 @@ export async function waitForChatDomSettled(targetId: number | null, maxWaitMs =
       const maxId = Array.isArray(msgs) && msgs.length ? Math.max(...msgs.map(m => Number(m.message_id)).filter(Number.isSafeInteger)) : -1;
       if (targetId === null || findMessageElement(targetId) || (maxId >= 0 && maxId - targetId > 18)) return;
     }
-    await new Promise(r => window.setTimeout(r, 50));
+    await new Promise(r => getHostWindow().setTimeout(r, 50));
   }
 }
 

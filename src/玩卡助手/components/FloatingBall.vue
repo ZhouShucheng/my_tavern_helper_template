@@ -2,6 +2,7 @@
 import { computed, ref, onBeforeUnmount } from 'vue';
 import { useSettingsStore } from '../stores/settings';
 import { useRuntimeStore } from '../stores/runtime';
+import { getHostWindow } from '../core/host';
 
 const settings = useSettingsStore();
 const runtime = useRuntimeStore();
@@ -33,8 +34,10 @@ function onPointerDown(e: PointerEvent) {
   initialX = settings.data.ballPosition.x;
   initialY = settings.data.ballPosition.y;
 
-  window.addEventListener('pointermove', onPointerMove);
-  window.addEventListener('pointerup', onPointerUp);
+  // 关键：监听器必须挂在宿主窗口上，挂在 iframe 的 window 上收不到鼠标移动
+  const win = getHostWindow();
+  win.addEventListener('pointermove', onPointerMove as any);
+  win.addEventListener('pointerup', onPointerUp as any);
 }
 
 function onPointerMove(e: PointerEvent) {
@@ -45,11 +48,13 @@ function onPointerMove(e: PointerEvent) {
     hasMoved.value = true;
   }
   const size = settings.data.ballSize || 38;
-  const maxX = window.innerWidth - size;
-  const maxY = window.innerHeight - size;
+  // 用宿主窗口尺寸，而不是 iframe 的（iframe 通常极小甚至为 0）
+  const win = getHostWindow();
+  const maxX = win.innerWidth - size;
+  const maxY = win.innerHeight - size;
 
-  const newX = Math.min(Math.max(4, initialX + dx), maxX - 4);
-  const newY = Math.min(Math.max(4, initialY + dy), maxY - 4);
+  const newX = Math.min(Math.max(4, initialX + dx), Math.max(4, maxX - 4));
+  const newY = Math.min(Math.max(4, initialY + dy), Math.max(4, maxY - 4));
 
   settings.setBallPosition(newX, newY);
 }
@@ -57,8 +62,9 @@ function onPointerMove(e: PointerEvent) {
 function onPointerUp() {
   if (!isDragging.value) return;
   isDragging.value = false;
-  window.removeEventListener('pointermove', onPointerMove);
-  window.removeEventListener('pointerup', onPointerUp);
+  const win = getHostWindow();
+  win.removeEventListener('pointermove', onPointerMove as any);
+  win.removeEventListener('pointerup', onPointerUp as any);
 
   if (!hasMoved.value) {
     runtime.togglePanel();
@@ -66,8 +72,9 @@ function onPointerUp() {
 }
 
 onBeforeUnmount(() => {
-  window.removeEventListener('pointermove', onPointerMove);
-  window.removeEventListener('pointerup', onPointerUp);
+  const win = getHostWindow();
+  win.removeEventListener('pointermove', onPointerMove as any);
+  win.removeEventListener('pointerup', onPointerUp as any);
 });
 </script>
 
@@ -82,11 +89,4 @@ onBeforeUnmount(() => {
   </div>
 </template>
 
-<style scoped>
-.rain-float-ball {
-  background: radial-gradient(circle at 35% 35%, #4f46e5, #0f172a);
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
-  touch-action: none;
-}
-</style>
+<!-- 样式统一放在 src/玩卡助手/style.css，随 CSS 一起注入宿主 <head> -->

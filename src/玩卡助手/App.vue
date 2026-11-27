@@ -10,9 +10,4 @@ import MainPanel from './components/MainPanel.vue';
   </div>
 </template>
 
-<style>
-/* 局部样式保证不受主网页全局 CSS 污染 */
-.rain-card-assistant-root {
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-}
-</style>
+<!-- 样式已统一放到 src/玩卡助手/style.css（注入宿主 <head>），此处不再使用 SFC 样式 -->

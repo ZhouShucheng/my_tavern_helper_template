@@ -1,4 +1,4 @@
-import './style.css';
+import assistantCss from './style.css?raw';
 import { createApp } from 'vue';
 import { createPinia } from 'pinia';
 import App from './App.vue';
@@ -12,9 +12,37 @@ let mountEl: HTMLElement | null = null;
 let wandObserver: MutationObserver | null = null;
 let wandTimer: number | null = null;
 
+const STYLE_ID = 'rain-card-assistant-style';
+
 /**
- * 关键：酒馆助手脚本运行在 iframe 沙箱里，
- * 必须把 UI 挂载到宿主（酒馆主页面的）document 上，
+ * ⚠️ 核心：酒馆助手脚本运行在 iframe 沙箱里，但组件被挂载到 window.parent（宿主酒馆页面）。
+ * webpack 的 style-loader / vue-style-loader 只会把 <style> 注入 iframe 自己的 head，
+ * 对宿主文档里的组件完全无效 —— 这就是“面板只有左下角一点点样式、背景全透明”的原因。
+ * 因此这里把编译后的 CSS 文本手动注入宿主 <head>（与原版脚本 line 252-255 的做法一致）。
+ */
+function injectHostStyles() {
+  const doc = getHostDocument();
+  if (!doc) return;
+
+  const css = typeof assistantCss === 'string' ? assistantCss : String(assistantCss ?? '');
+  if (!css) {
+    console.warn('[玩卡助手] 样式文本为空，样式可能无法生效');
+    return;
+  }
+
+  let styleEl = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
+  if (!styleEl) {
+    styleEl = doc.createElement('style');
+    styleEl.id = STYLE_ID;
+    (doc.head || doc.documentElement).appendChild(styleEl);
+  }
+  if (styleEl.textContent !== css) {
+    styleEl.textContent = css;
+  }
+}
+
+/**
+ * 把 UI 挂载到宿主（酒馆主页面的）document 上，
  * 否则插入的元素会落在不可见的 iframe 里。
  */
 function setupWandMenuItem(runtime: ReturnType<typeof useRuntimeStore>) {
@@ -98,6 +126,9 @@ function main() {
 
   const doc = getHostDocument();
   const win = getHostWindow();
+
+  // 0. 先把样式注入宿主 <head>（必须在挂载前，避免闪烁）
+  injectHostStyles();
 
   mountEl = doc.createElement('div');
   mountEl.id = 'rain-card-assistant-app';

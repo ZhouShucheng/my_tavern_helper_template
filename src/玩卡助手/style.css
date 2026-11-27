@@ -1,24 +1,72 @@
-@import 'tailwindcss';
-
 /*
- * Tailwind v4 默认只扫描当前 CSS 文件所在目录及其子目录。
- * 显式声明内容来源，确保 Vue 组件里的工具类都能被提取。
+ * 玩卡助手样式入口（注入宿主酒馆页面 <head>）
+ *
+ * 两个关键点：
+ * 1) 本文件以 `?raw` 方式打包成字符串，由 index.ts 注入宿主 <head>，
+ *    因为组件渲染在 window.parent 的文档里，iframe 里的 <style> 对它无效。
+ * 2) 不使用 @layer 包裹。Tailwind v4 默认把工具类放进 `@layer utilities`，
+ *    而 CSS Cascade Layers 规范规定「未分层的样式优先级高于任何 @layer」，
+ *    酒馆宿主的 CSS 全都是未分层的 —— 会把所有 Tailwind 工具类全部压掉，
+ *    表现就是"文字裸奔、背景全透明、只剩左下角一点手写样式"。
+ *    因此这里把 theme/utilities 用 @import 时**不加 layer()**，保持未分层。
  */
+
+@import 'tailwindcss/theme.css';
+@import 'tailwindcss/utilities.css';
+
+/* 扫描范围：所有 Vue 组件与 TS 文件 */
 @source './**/*.{vue,ts,js}';
-@source '../../src/玩卡助手/**/*.{vue,ts,js}';
 
-/*
- * 玩卡助手挂在酒馆宿主页面（不是独立 iframe 文档）上，
- * 因此这里用带命名空间的 preflight 替代，避免 Tailwind 的全局
- * preflight 重置掉酒馆自身的样式。
- */
-@layer base {
-  .rain-card-assistant-root,
-  .rain-card-assistant-root *,
-  .rain-card-assistant-root *::before,
-  .rain-card-assistant-root *::after,
-  #rain-floor-jump-wand-item,
-  #rain-floor-jump-wand-item * {
-    box-sizing: border-box;
-  }
+/* 只重置自己命名空间内的元素，避免污染酒馆页面 */
+.rain-card-assistant-root,
+.rain-card-assistant-root *,
+.rain-card-assistant-root *::before,
+.rain-card-assistant-root *::after,
+#rain-card-assistant-app,
+#rain-card-assistant-app *,
+#rain-floor-jump-wand-item,
+#rain-floor-jump-wand-item * {
+  box-sizing: border-box;
+}
+
+.rain-card-assistant-root :where(button, input, textarea, select) {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  line-height: inherit;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.rain-card-assistant-root :where(button) {
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Vue 挂载点本身不占位置 */
+#rain-card-assistant-app {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  overflow: visible;
+}
+
+.rain-card-assistant-root {
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+  line-height: 1.5;
+  color: inherit;
+}
+
+/* 悬浮球（原 FloatingBall.vue 的 scoped 样式，改到全局表统一注入） */
+.rain-float-ball {
+  background: radial-gradient(circle at 35% 35%, #4f46e5, #0f172a);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  touch-action: none;
 }
