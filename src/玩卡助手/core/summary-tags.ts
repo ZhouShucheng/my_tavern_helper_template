@@ -6,6 +6,7 @@ import type {
   VisibleFloorInfo,
 } from '../types';
 import { escapeRegExpStr, normLF } from './utils';
+import { getHostWindow } from './host';
 
 export interface OuterWrapperInfo {
   tagName: string;
@@ -942,4 +943,336 @@ export function auditSummarySections(sections: PreviewSection[], plan: SummaryGe
   }
   if (!promptHasTag) issues.push(`总结指令未包含 ${openTag}`);
   return { ok: false, summary: `⚠️ 校验提醒：${issues.join('；')}` };
+}
+
+/* ============================================================================
+ * 以下为「运行时抓包 / 错误检测 / 消息读取」相关函数
+ * 由原版玩卡助手 v2.4.1 移植而来，供 summary-runner 使用
+ * ========================================================================== */
+
+/** 安全读取全部聊天楼层 */
+export function readAllChatMessagesSafe(): ChatMessage[] {
+  try {
+    const msgs = getChatMessages('0-{{lastMessageId}}');
+    if (Array.isArray(msgs)) return msgs as ChatMessage[];
+  } catch {
+    /* ignore */
+  }
+  return [];
+}
+
+/** 将抓包得到的任意条目归一化为 { role, name, content } */
+function normalizeCapturedItem(item: any): { role: 'system' | 'assistant' | 'user'; name: string; content: string } {
+  if (typeof item === 'string') return { role: 'system', name: '', content: item };
+  if (!item || typeof item !== 'object') return { role: 'system', name: '', content: String(item ?? '') };
+  return {
+    role: getItemRole(item),
+    name: item.name ? String(item.name) : '',
+    content: getItemText(item),
+  };
+}
+
+/** 从请求体 JSON 中提取可审计的消息段 */
+export function extractCapturedItemsFromBodyObj(
+  url: string,
+  data: any,
+): { sourceType: 'fetch'; url: string; items: Array<{ role: string; name: string; content: string }> } | null {
+  if (!data || typeof data !== 'object' || data.dryRun) return null;
+  const out: Array<{ role: string; name: string; content: string }> = [];
+
+  if (data.system) {
+    const sysText =
+      typeof data.system === 'string'
+        ? data.system
+        : Array.isArray(data.system)
+          ? data.system.map((p: any) => p?.text || JSON.stringify(p)).join('\n')
+          : JSON.stringify(data.system);
+    if (sysText) out.push({ role: 'system', name: 'system', content: sysText });
+  }
+
+  const sysInstr = data.system_instruction || data.systemInstruction;
+  if (sysInstr) {
+    const txt = Array.isArray(sysInstr.parts)
+      ? sysInstr.parts.map((p: any) => p?.text || '').join('\n')
+      : JSON.stringify(sysInstr);
+    if (txt) out.push({ role: 'system', name: 'system_instruction', content: txt });
+  }
+
+  const pushAll = (arr: any[]) => {
+    for (const m of arr) {
+      const n = normalizeCapturedItem(m);
+      out.push({ role: n.role, name: n.name, content: n.content });
+    }
+  };
+
+  if (Array.isArray(data.messages) && data.messages.length) {
+    pushAll(data.messages);
+    return { sourceType: 'fetch', url, items: out };
+  }
+  if (Array.isArray(data.contents) && data.contents.length) {
+    pushAll(data.contents);
+    return { sourceType: 'fetch', url, items: out };
+  }
+  if (Array.isArray(data.chat) && data.chat.length) {
+    pushAll(data.chat);
+    return { sourceType: 'fetch', url, items: out };
+  }
+  if (typeof data.prompt === 'string' && data.prompt.trim()) {
+    out.push({ role: 'user', name: 'prompt', content: data.prompt });
+    return { sourceType: 'fetch', url, items: out };
+  }
+  return null;
+}
+
+/** 把抓包得到的消息列表转换成可展示的分段，并标注标签位置 */
+export function buildCapturedSections(
+  capturedArr: any[],
+  plan: SummaryGenerationPlan,
+): PreviewSection[] {
+  const openTag = `<${plan.tag}>`;
+  const closeTag = `</${plan.tag}>`;
+  const normPrompt = normLF(plan.promptText || '').trim();
+  const len = capturedArr.length;
+  const loc = locateRangeInMessages(capturedArr, plan);
+  const firstIdx = loc.firstMatch ? loc.firstMatch.itemIdx : -1;
+  const lastIdx = loc.lastMatch ? loc.lastMatch.itemIdx : -1;
+
+  return capturedArr.map((raw, idx) => {
+    const item = normalizeCapturedItem(raw);
+    const trimmed = item.content.trim();
+    const isLastUser =
+      loc.promptIdx === idx ||
+      (loc.promptIdx === -1 &&
+        idx === len - 1 &&
+        (item.role === 'user' || len === 1) &&
+        !!normPrompt &&
+        trimmed.includes(normPrompt));
+    const hasOpen = item.content.includes(openTag);
+    const hasClose = item.content.includes(closeTag);
+    const inLocatedSpan =
+      firstIdx >= 0 && lastIdx >= firstIdx && idx >= firstIdx && idx <= lastIdx && !isLastUser;
+    const isRange = inLocatedSpan || hasOpen || hasClose;
+    const isEndpoint = idx === firstIdx || idx === lastIdx || hasOpen || hasClose;
+
+    let badge = item.role as string;
+    if (isLastUser && !isRange) badge = `${item.role} · 总结指令`;
+    else if (hasOpen && hasClose) badge = `${item.role} · 外层 <${plan.tag}>...</${plan.tag}>`;
+    else if (hasOpen) badge = `${item.role} · 起点 <${plan.tag}>`;
+    else if (hasClose) badge = `${item.role} · 终点 </${plan.tag}>`;
+    else if (inLocatedSpan) badge = `${item.role} · 区间内`;
+
+    return {
+      kind: isLastUser && !isRange ? 'user_input' : isRange ? 'range_wrapped' : 'captured',
+      title:
+        isLastUser && !isRange
+          ? `#${idx + 1} 总结指令 (user_input)`
+          : `#${idx + 1} ${item.role}${item.name ? ` (${item.name})` : ''}${isRange ? ` · 区间 ${plan.start}-${plan.end}` : ''}`,
+      role: item.role,
+      badge,
+      content: item.content,
+      isRange,
+      openByDefault: isEndpoint || isLastUser,
+    } as PreviewSection;
+  });
+}
+
+/**
+ * 临时拦截 fetch 与 toastr.error，以便：
+ *  - 在真正发往 API 的请求体里注入总结标签
+ *  - 记录实际发送的完整上下文
+ *  - 捕获 API 层错误信息
+ * 返回一个用于恢复原状的函数。
+ */
+export function installTemporaryFetchTap(runRef: any): () => void {
+  const win = getHostWindow();
+  const targets: Array<{ obj: any; orig: any }> = [];
+
+  if (typeof win.fetch === 'function') targets.push({ obj: win, orig: win.fetch });
+  if (typeof window !== 'undefined' && window !== win && typeof window.fetch === 'function') {
+    targets.push({ obj: window, orig: window.fetch });
+  }
+
+  for (const t of targets) {
+    t.obj.fetch = function (reqInput: any, reqInit: any) {
+      let isTargetReq = false;
+      let nextInit = reqInit;
+      try {
+        if (
+          runRef &&
+          reqInit &&
+          String(reqInit.method || '').toUpperCase() === 'POST'
+        ) {
+          const url = typeof reqInput === 'string' ? reqInput : reqInput?.url || '';
+          if (
+            /generate|chat|completions|openai|claude|anthropic|google|gemini|mistral|cohere|openrouter|deepseek|custom/i.test(
+              url,
+            ) &&
+            !/tokenize|count|\/api\/chats\/|\/save|\/settings|\/extensions|\/characters|\/presets|\/worldinfo/i.test(
+              url,
+            )
+          ) {
+            isTargetReq = true;
+            const bodyStr = typeof reqInit.body === 'string' ? reqInit.body : '';
+            if (bodyStr) {
+              try {
+                const data = JSON.parse(bodyStr);
+                if (data && typeof data === 'object' && !data.dryRun) {
+                  const targetArr = Array.isArray(data.messages)
+                    ? data.messages
+                    : Array.isArray(data.contents)
+                      ? data.contents
+                      : Array.isArray(data.chat)
+                        ? data.chat
+                        : null;
+                  if (targetArr && targetArr.length && runRef.plan) {
+                    const inj = injectTagsIntoMessageList(targetArr, runRef.plan);
+                    if (inj.ok) {
+                      if (!runRef.injectedAt) runRef.injectedAt = 'fetch';
+                      else if (inj.modified) runRef.injectedAt += '+fetch_hoist';
+                      if (inj.modified) {
+                        nextInit = Object.assign({}, reqInit, { body: JSON.stringify(data) });
+                      }
+                    }
+                  }
+                  const parsed = extractCapturedItemsFromBodyObj(url, data);
+                  if (parsed?.items?.length) runRef.capturedFetch = parsed;
+                }
+              } catch {
+                /* ignore */
+              }
+            }
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+
+      const promise =
+        nextInit !== reqInit ? t.orig.call(this, reqInput, nextInit) : t.orig.apply(this, arguments);
+
+      if (isTargetReq && promise && typeof promise.then === 'function') {
+        promise.then(
+          async (res: any) => {
+            try {
+              if (!res) return;
+              if (!res.ok) {
+                const errText = await res.clone().text().catch(() => '');
+                runRef.fetchError = `HTTP ${res.status}${res.statusText ? ' ' + res.statusText : ''}${errText ? ': ' + errText.slice(0, 300) : ''}`;
+              } else {
+                const ct = String(res.headers?.get?.('content-type') || '');
+                if (ct.includes('application/json')) {
+                  const txt = await res.clone().text().catch(() => '');
+                  if (txt && txt.length <= 8192) {
+                    try {
+                      const json = JSON.parse(txt);
+                      const apiErr =
+                        json?.error?.message ||
+                        json?.error?.msg ||
+                        (typeof json?.error === 'string' ? json.error : '');
+                      if (apiErr) runRef.fetchError = String(apiErr).slice(0, 300);
+                    } catch {
+                      /* ignore */
+                    }
+                  }
+                }
+              }
+            } catch {
+              /* ignore */
+            }
+          },
+          (err: any) => {
+            try {
+              runRef.fetchError = err?.message || String(err);
+            } catch {
+              /* ignore */
+            }
+          },
+        );
+      }
+      return promise;
+    };
+  }
+
+  const toastrTargets: Array<{ toastr: any; orig: any }> = [];
+  for (const scope of [win, typeof window !== 'undefined' ? window : null] as any[]) {
+    try {
+      if (
+        scope?.toastr &&
+        typeof scope.toastr.error === 'function' &&
+        !toastrTargets.some(x => x.toastr === scope.toastr)
+      ) {
+        const origErr = scope.toastr.error;
+        toastrTargets.push({ toastr: scope.toastr, orig: origErr });
+        scope.toastr.error = function (msg: any, title?: any) {
+          try {
+            if (runRef) {
+              const t = title ? `${String(title)}: ` : '';
+              const m = String(msg ?? '').replace(/<[^>]+>/g, ' ').trim();
+              if (m) runRef.toastrError = `${t}${m}`.slice(0, 300);
+            }
+          } catch {
+            /* ignore */
+          }
+          return origErr.apply(this, arguments as any);
+        };
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  return () => {
+    for (const t of targets) {
+      try {
+        t.obj.fetch = t.orig;
+      } catch {
+        /* ignore */
+      }
+    }
+    for (const tt of toastrTargets) {
+      try {
+        tt.toastr.error = tt.orig;
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+}
+
+/** 判断返回文本是否为 API 错误提示，若是则返回可读错误 */
+export function detectApiErrorReply(replyText: string, runRef: any): string | null {
+  if (runRef?.fetchError) return runRef.fetchError;
+  const trimmed = String(replyText || '').trim();
+  if (!trimmed) return 'AI 返回了空内容';
+
+  if (
+    /^\s*(?:\[\s*(?:API\s*(?:错误|Error)|Error|错误)\s*\]|(?:API|OpenAI|Claude|Anthropic|Gemini|Google|Custom(?:\s+endpoint)?|Fetch|Network)\s*Error\s*:)/i.test(
+      trimmed,
+    )
+  ) {
+    return trimmed.slice(0, 320);
+  }
+
+  if (trimmed.startsWith('{') && trimmed.endsWith('}') && trimmed.length <= 2500) {
+    try {
+      const obj = JSON.parse(trimmed);
+      const errMsg =
+        obj?.error?.message ||
+        obj?.error?.msg ||
+        (typeof obj?.error === 'string' ? obj.error : '') ||
+        (Number(obj?.status || obj?.statusCode) >= 400 ? obj?.message || obj?.detail || '' : '');
+      if (errMsg) return String(errMsg).slice(0, 320);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const shortErrPattern =
+    /\b(?:failed with status \d{3}|status(?: code)?\s*(?:4\d{2}|5\d{2})|model not found|incorrect api key|invalid api key|authentication fails|401\s+unauthorized|unauthorized\s+(?:error|request|api\s*key)|rate limit(?: reached| exceeded)?|quota exceeded|insufficient_quota|context_length_exceeded|econnrefused|etimedout|bad gateway|service unavailable|gateway timeout)\b/i;
+  if (trimmed.length <= 800 && shortErrPattern.test(trimmed)) return trimmed.slice(0, 320);
+
+  if (runRef?.toastrError && trimmed.length <= 400) {
+    return `${runRef.toastrError}（${trimmed.slice(0, 180)}）`;
+  }
+  return null;
 }

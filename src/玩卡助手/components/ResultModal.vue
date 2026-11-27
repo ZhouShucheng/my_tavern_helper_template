@@ -77,9 +77,9 @@ function handleCopyResult() {
           <span
             v-if="audit"
             class="text-[10px] px-1.5 py-0.2 rounded font-mono"
-            :class="audit.hasError ? 'bg-rose-900 text-rose-300' : 'bg-emerald-900 text-emerald-300'"
+            :class="!audit.ok ? 'bg-rose-900 text-rose-300' : 'bg-emerald-900 text-emerald-300'"
           >
-            {{ audit.hasError ? '异常' : '正常' }}
+            {{ !audit.ok ? '异常' : '正常' }}
           </span>
         </button>
       </div>
@@ -129,7 +129,7 @@ function handleCopyResult() {
             <div class="p-2.5 rounded-lg bg-slate-800/60 border border-slate-700/60 text-[11px] text-slate-300 space-y-1">
               <div>抓包来源: <span class="text-cyan-400">{{ snapshot.sourceLabel }}</span></div>
               <div>抓包说明: <span class="text-slate-400">{{ snapshot.noteText }}</span></div>
-              <div v-if="audit?.summary" class="font-mono font-semibold pt-1" :class="audit.hasError ? 'text-rose-400' : 'text-emerald-400'">
+              <div v-if="audit?.summary" class="font-mono font-semibold pt-1" :class="!audit.ok ? 'text-rose-400' : 'text-emerald-400'">
                 {{ audit.summary }}
               </div>
             </div>

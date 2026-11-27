@@ -549,6 +549,36 @@ function parse_configuration(entry: Entry): (_env: any, argv: any) => webpack.Co
       ) {
         return callback();
       }
+      // 这些依赖必须内联打包，不能走 jsDelivr 动态 ESM 导入：
+      // 酒馆脚本运行在 iframe 沙箱里，网络受限或 CDN 不可达时会导致整个脚本静默崩溃。
+      const INLINE_PACKAGES = [
+        'pinia',
+        'klona',
+        'zod',
+        'vue',
+        'perfect-debounce',
+        'hookable',
+        'birpc',
+        'vue-demi',
+        '@vue/devtools-api',
+        '@vue/devtools-kit',
+        '@vue/devtools-shared',
+        'speakingurl',
+        'superjson',
+        'rfdc',
+        'copy-anything',
+        'is-what',
+        'mitt',
+        'shiki',
+      ];
+      if (INLINE_PACKAGES.some(k => request === k || request.startsWith(k + '/'))) {
+        // vue 已在 global 中作为 var Vue 处理，此处仅 pinia/klona/zod 内联
+        if (request === 'vue' || request.startsWith('vue/')) {
+          return callback(null, 'var Vue');
+        }
+        return callback();
+      }
+
       const global = {
         jquery: '$',
         lodash: '_',

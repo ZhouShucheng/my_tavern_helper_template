@@ -165,9 +165,87 @@ export function searchChatMessages(
   return { matches, removedTotal, unclosedTotal };
 }
 
-export function searchChatFloors(query: string, options: { mode?: string; includeHidden?: boolean } = {}) {
-  return searchChatMessages(query, {
-    mode: (options.mode as any) || 'content',
-    includeHidden: !!options.includeHidden,
-  });
+export interface SearchMode {
+  mode?: 'content' | 'thought' | 'all' | 'phrase' | 'terms';
+  includeHidden?: boolean;
+}
+
+function stripThoughtBlocks(text: string): string {
+  return String(text ?? '').replace(/<thought>[\s\S]*?<\/thought>/gi, '');
+}
+
+/**
+ * 供 UI 使用的楼层搜索入口，返回带 id / role / content 的结果列表。
+ * mode:
+ *  - content: 仅正文（剔除 thought 区与屏蔽标签）
+ *  - thought: 仅内心独白（thought 区）
+ *  - all:     全部文本
+ */
+export function searchChatFloors(query: string, options: SearchMode = {}): SearchMatchItem[] {
+  const q = String(query || '').trim();
+  if (!q) return [];
+
+  const mode = options.mode || 'content';
+  const includeHidden = !!options.includeHidden;
+
+  let messages: ChatMessage[] = [];
+  try {
+    messages = getChatMessages('0-{{lastMessageId}}') || [];
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(messages)) return [];
+
+  const terms = q.split(/\s+/).filter(Boolean).map(t => t.toLocaleLowerCase());
+  const isRegex = q.length > 2 && q.startsWith('/') && /\/[a-z]*$/i.test(q);
+  let regex: RegExp | null = null;
+  if (isRegex) {
+    const last = q.lastIndexOf('/');
+    if (last > 0) {
+      try {
+        regex = new RegExp(q.slice(1, last), q.slice(last + 1).replace(/g/g, '') || 'i');
+      } catch {
+        regex = null;
+      }
+    }
+  }
+
+  const blockedTagNames: string[] = [];
+  const results: SearchMatchItem[] = [];
+
+  for (const m of messages) {
+    if (!includeHidden && (m as any).is_hidden) continue;
+    const id = Number(m?.message_id);
+    if (!Number.isSafeInteger(id) || id < 0) continue;
+
+    const original = String(m?.message || '');
+    const withoutBlocks = stripBlocksDetailed(original, blockedTagNames).text;
+    const thoughtMatches = withoutBlocks.match(/<thought>[\s\S]*?<\/thought>/gi) || [];
+    const thoughtText = thoughtMatches.join('\n').replace(/<\/?thought>/gi, '');
+    const contentText = stripThoughtBlocks(withoutBlocks);
+
+    const haystack =
+      mode === 'thought' ? thoughtText : mode === 'all' ? withoutBlocks : contentText;
+
+    if (!haystack) continue;
+
+    const lower = haystack.toLocaleLowerCase();
+    const found = regex
+      ? regex.test(haystack)
+      : terms.length
+        ? terms.every(t => lower.includes(t))
+        : false;
+    if (!found) continue;
+
+    results.push({
+      id,
+      role: (m?.role as any) || 'assistant',
+      original,
+      filtered: haystack,
+      preview: makeSearchSnippet(haystack, regex ? q : terms[0] || q),
+      content: makeSearchSnippet(haystack, regex ? q : terms[0] || q),
+    } as SearchMatchItem & { content: string });
+  }
+
+  return results;
 }

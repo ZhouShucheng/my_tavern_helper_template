@@ -139,3 +139,37 @@ export interface ViewportAnchor {
   atBottom: boolean;
   rangeSnap: { start: number; end: number; label: string } | null;
 }
+
+/** 运行时总结状态（供 store / 组件使用） */
+export interface GenerateStatus {
+  isGenerating: boolean;
+  text: string;
+  stage: 'idle' | 'generating' | 'polling' | 'success' | 'error';
+  resultText: string;
+  hasResult: boolean;
+  errorMsg: string;
+}
+
+/** 搜索结果条目（UI 使用的扁平结构，含 content 便于直接渲染） */
+export interface FloorItem {
+  id: number;
+  role: 'system' | 'assistant' | 'user';
+  content: string;
+  preview?: string;
+}
+
+/** 抓包审计报告（与 AuditResult 同构，ok=false 即异常） */
+export type SummaryAuditReport = AuditResult;
+
+/** 上次实发请求快照 */
+export interface CapturedRequestInfo {
+  start: number;
+  end: number;
+  tag: string;
+  promptText: string;
+  timeStr: string;
+  sourceLabel: string;
+  noteText: string;
+  sections: PreviewSection[];
+  audit: SummaryAuditReport;
+}
