@@ -164,3 +164,10 @@ export function searchChatMessages(
 
   return { matches, removedTotal, unclosedTotal };
 }
+
+export function searchChatFloors(query: string, options: { mode?: string; includeHidden?: boolean } = {}) {
+  return searchChatMessages(query, {
+    mode: (options.mode as any) || 'content',
+    includeHidden: !!options.includeHidden,
+  });
+}

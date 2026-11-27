@@ -13,11 +13,14 @@ function setupWandMenuItem(runtime: ReturnType<typeof useRuntimeStore>) {
   const wandId = 'rain-floor-jump-wand-item';
   const installWand = () => {
     if (document.getElementById(wandId)) return;
-    const sendForm = document.getElementById('send_form');
-    if (!sendForm) return;
 
-    // 寻找扩展菜单容器或生成输入区域
-    const wandMenu = document.getElementById('wand_menu') || document.getElementById('chat_plugins');
+    // 寻找扩展菜单容器、魔法棒容器或输入栏插件区域
+    const wandMenu =
+      document.getElementById('wand_menu') ||
+      document.getElementById('chat_plugins') ||
+      document.querySelector('#form_sheld #wand_menu') ||
+      document.querySelector('.chat-input-buttons #wand_menu');
+
     if (!wandMenu) return;
 
     const item = document.createElement('div');
@@ -25,13 +28,15 @@ function setupWandMenuItem(runtime: ReturnType<typeof useRuntimeStore>) {
     item.className = 'list-group-item flex-container flexGap5 interactable';
     item.innerHTML = '<span class="fa-fw fa-solid fa-compass"></span> <span>玩卡助手</span>';
     item.style.cursor = 'pointer';
-    item.addEventListener('click', () => {
+    item.addEventListener('click', (e) => {
+      e.stopPropagation();
       runtime.setPanelOpen(true);
     });
     wandMenu.appendChild(item);
   };
 
   installWand();
+  // 持续观察 body，防止切换卡片或 DOM 重新渲染时按钮丢失
   const obs = new MutationObserver(() => installWand());
   obs.observe(document.body, { childList: true, subtree: true });
 }

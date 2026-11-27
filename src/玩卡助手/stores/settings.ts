@@ -153,13 +153,33 @@ export const useSettingsStore = defineStore('assistant-settings', () => {
     }
   });
 
+  // 提供 data 别名，确保历史组件与新结构均能正常访问
+  const data = computed({
+    get: () => settings.value,
+    set: val => {
+      settings.value = val;
+    },
+  });
+
+  function setBallPosition(x: number, y: number) {
+    settings.value.pos_x = x;
+    settings.value.pos_y = y;
+  }
+
   function resetSizes() {
     settings.value.ball_size = 46;
     settings.value.panel_width = 278;
   }
 
+  function init() {
+    // 兼容可能存在的外部调用，初始化在 loadInitialSettings 已完成
+  }
+
   return {
     settings,
+    data: settings,
+    init,
+    setBallPosition,
     resetSizes,
   };
 });

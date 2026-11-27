@@ -303,3 +303,19 @@ export function computeProtectedFloorSet(
   }
   return protectedIds;
 }
+
+export function readAllChatMessagesSafe(): ChatMessage[] {
+  try {
+    const msgs = getChatMessages('0-{{lastMessageId}}');
+    if (Array.isArray(msgs)) return msgs;
+  } catch {}
+  return [];
+}
+
+export function updateMaxFloorInfo(): number {
+  return readLastMessageId();
+}
+
+export function stabilizedLocateFloor(floorId: number, offsetFromTop = 12): void {
+  stabilizedLocate(floorId, offsetFromTop);
+}
