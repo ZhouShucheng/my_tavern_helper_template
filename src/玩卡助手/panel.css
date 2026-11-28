@@ -238,3 +238,24 @@
 .rfj-modal-host .rfj-modal-backdrop{padding:0!important;align-items:stretch!important;justify-content:stretch!important}
 .rfj-modal-host .rfj-modal,
 .rfj-modal-host .rfj-res-modal{width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;border-radius:14px}
+
+/* ===== 布局 v4：提示词预览（三级页面，尺寸同二级） ===== */
+.rain-card-assistant-root.rfj-preview-on .rfj-main,
+.rain-card-assistant-root.rfj-preview-on .rfj-search,
+.rain-card-assistant-root.rfj-preview-on .rfj-settings{display:none}
+.rain-card-assistant-root .rfj-preview{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:7px;overflow:hidden}
+.rain-card-assistant-root .rfj-preview-head{flex:0 0 auto;display:flex;align-items:center;gap:8px}
+.rain-card-assistant-root .rfj-preview-title{flex:1 1 auto;font-size:12px;font-weight:650;color:#4f433d}
+.rain-card-assistant-root .rfj-preview-back,.rain-card-assistant-root .rfj-preview-refresh{height:30px;padding:0 10px;flex:0 0 auto}
+.rain-card-assistant-root .rfj-preview-note{flex:0 0 auto;font-size:11px;line-height:1.45;color:#7a6a61;background:rgba(255,255,255,.35);border-radius:8px;padding:6px 8px}
+.rain-card-assistant-root .rfj-preview-filters{flex:0 0 auto;display:flex;gap:4px;flex-wrap:wrap}
+.rain-card-assistant-root .rfj-preview-filter{height:26px;padding:0 8px;font-size:11px;background:rgba(255,255,255,.4)}
+.rain-card-assistant-root .rfj-preview-filter[aria-pressed="true"]{background:rgba(255,255,255,.9);border-color:rgba(156,131,115,.45);font-weight:700}
+.rain-card-assistant-root .rfj-preview-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:5px;padding-right:1px}
+.rain-card-assistant-root .rfj-preview-item{border-radius:9px;border:1px solid rgba(255,255,255,.55);background:rgba(255,255,255,.28);overflow:hidden}
+.rain-card-assistant-root .rfj-preview-item.is-range{border-color:rgba(182,154,137,.65);background:rgba(255,247,238,.6)}
+.rain-card-assistant-root .rfj-preview-item-head{width:100%;display:flex;align-items:center;gap:6px;padding:6px 8px;border:0;background:transparent;cursor:pointer;text-align:left}
+.rain-card-assistant-root .rfj-preview-item-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;font-weight:650;color:#4f423c}
+.rain-card-assistant-root .rfj-preview-item-badge{flex:0 0 auto;font-size:10px;color:#8a7a70;background:rgba(255,255,255,.6);border-radius:6px;padding:1px 5px}
+.rain-card-assistant-root .rfj-preview-item-body{padding:0 8px 10px;font-size:11.5px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;color:#544842;border-top:1px dashed rgba(160,140,128,.35)}
+.rain-card-assistant-root .rfj-preview-empty{padding:10px;font-size:11.5px;color:#8a7a70;text-align:center}

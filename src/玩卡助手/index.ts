@@ -175,6 +175,11 @@ function setupOutsideClose(runtime: ReturnType<typeof useRuntimeStore>) {
       if (!target) return;
       const root = doc.getElementById(APP_ID);
       if (root && root.contains(target)) return;
+      // 弹窗 teleport 到了 body，不在 #rain-card-assistant-app 里，
+      // 必须单独放行，否则点弹窗里任何东西都会被当成“点外部”，把面板关掉并清空输入
+      if (target.closest?.('.rfj-modal-host, .rfj-modal-backdrop, .rfj-res-backdrop')) return;
+      // 弹窗开着的时候不要因为点击而关面板
+      if (runtime.isSummaryModalOpen || runtime.isResultModalOpen) return;
       if (
         target.closest?.(
           `#${WAND_ID}, #extensionsMenuButton, .extensionsMenuButton, #extensionsMenu, #extensions_menu, .extensions_menu`,

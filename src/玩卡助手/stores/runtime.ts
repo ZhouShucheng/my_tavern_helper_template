@@ -6,7 +6,7 @@ import type { CapturedRequestInfo, FloorItem, GenerateStatus, PreviewSection } f
  *  - 一级页面（home/search/settings）：固定在首页尺寸
  *  - 二级及更低级页面（floor-detail 等）：铺满酒馆内容区（#sheld）
  */
-export type PageTab = 'home' | 'search' | 'settings' | 'floor-detail';
+export type PageTab = 'home' | 'search' | 'settings' | 'floor-detail' | 'summary-preview';
 
 export const useRuntimeStore = defineStore('rain-card-runtime', {
   state: () => ({
@@ -29,6 +29,9 @@ export const useRuntimeStore = defineStore('rain-card-runtime', {
     searchIncludeHidden: false,
     searchResults: [] as FloorItem[],
     
+    /** 预览页用的标签（与弹窗同步） */
+    summaryTag: '' as string,
+
     // 总结区间与执行状态
     summaryStartFloor: '' as string,
     summaryEndFloor: '' as string,

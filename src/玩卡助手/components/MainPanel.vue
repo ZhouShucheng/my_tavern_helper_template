@@ -235,16 +235,16 @@ async function setRangeHidden(hidden: boolean) {
 /* ───────────────── 总结（弹窗在 SummaryModal.vue 里，这里只负责打开） ───────────────── */
 function openSummaryModal() {
   const raw = sumRangeInput.value.trim();
-  if (raw) {
-    // 首页已经填了区间，就直接带进弹窗，不再要求重输一遍
-    runtime.summaryRange = raw;
-  } else if (!parseRange(runtime.summaryRange)) {
-    const max = stats.value.latestId;
-    if (max >= 0) {
-      sumRangeInput.value = `${Math.max(0, max - 9)}-${max}`;
-      runtime.summaryRange = sumRangeInput.value;
-    }
+  if (!raw) {
+    // 首页没填区间就不允许打开总结页
+    showTip('请先填写总结区间，例如 1-10');
+    return;
   }
+  if (!parseRange(raw)) {
+    showTip('区间格式不对，请写成 1-10 这种形式');
+    return;
+  }
+  runtime.summaryRange = raw;
   runtime.isSummaryModalOpen = true;
 }
 
@@ -313,6 +313,57 @@ function backFromDetail() {
 
 const detailItem = computed(() => runtime.detailFloor);
 
+/* ───────── 提示词预览（三级页面，尺寸同二级） ───────── */
+const PREVIEW_FILTERS = [
+  { key: 'all', label: '全部' },
+  { key: 'preset', label: '预设' },
+  { key: 'worldbook', label: '世界书' },
+  { key: 'card', label: '角色卡/人设' },
+  { key: 'floor', label: '消息楼层' },
+  { key: 'other', label: '其他' },
+] as const;
+type PreviewFilterKey = (typeof PREVIEW_FILTERS)[number]['key'];
+const previewFilter = ref<PreviewFilterKey>('all');
+const openPreviewMap = ref<Record<number, boolean>>({});
+
+function previewFilterMatch(section: any, key: PreviewFilterKey): boolean {
+  if (key === 'all') return true;
+  if (key === 'preset') return section.kind === 'preset';
+  if (key === 'worldbook') return section.kind === 'worldbook';
+  if (key === 'card') return section.kind === 'placeholder';
+  if (key === 'floor') return section.kind === 'chat_floor' || section.kind === 'range_wrapped';
+  return section.kind === 'user_input';
+}
+
+const previewRows = computed(() => {
+  const list = runtime.previewSections || [];
+  const rows: Array<{ idx: number; section: any }> = [];
+  for (let i = 0; i < list.length; i++) {
+    if (previewFilterMatch(list[i], previewFilter.value)) rows.push({ idx: i, section: list[i] });
+  }
+  return rows;
+});
+
+function togglePreviewItem(idx: number) {
+  openPreviewMap.value = { ...openPreviewMap.value, [idx]: !openPreviewMap.value[idx] };
+}
+
+function backToSummary() {
+  runtime.setActiveTab('home');
+  runtime.isSummaryModalOpen = true;
+}
+
+watch(
+  () => runtime.previewSections,
+  list => {
+    const map: Record<number, boolean> = {};
+    (list || []).forEach((s, i) => {
+      if (s.openByDefault) map[i] = true;
+    });
+    openPreviewMap.value = map;
+  },
+);
+
 async function jumpAndClose(id: number) {
   const offset = settings.data.defaultOffset ?? -100;
   // 酒馆分页时该楼可能还没渲染，先强制加载再定位
@@ -357,6 +408,7 @@ const currentTabLabel = computed(() => {
   if (runtime.activeTab === 'search') return '搜索';
   if (runtime.activeTab === 'settings') return '设置';
   if (runtime.activeTab === 'floor-detail') return '楼层详情';
+  if (runtime.activeTab === 'summary-preview') return '预览提示词';
   return '首页';
 });
 const tabMenuOpen = ref(false);
@@ -706,6 +758,45 @@ onBeforeUnmount(() => {
         <button type="button" class="rfj-btn rfj-detail-jump" @click="detailItem && jumpAndClose(detailItem.id)">跳转到这楼</button>
       </div>
       <div class="rfj-detail-body">{{ detailItem?.original || '（无内容）' }}</div>
+    </div>
+
+    <!-- ═══ 提示词预览（三级页面，尺寸同二级）═══ -->
+    <div v-if="runtime.activeTab === 'summary-preview'" class="rfj-preview">
+      <div class="rfj-preview-head">
+        <button type="button" class="rfj-btn rfj-preview-back" @click="backToSummary">返回</button>
+        <span class="rfj-preview-title">预览提示词</span>
+        <button type="button" class="rfj-btn rfj-preview-refresh" :disabled="runtime.isPreviewLoading" @click="backToSummary">重新拼装</button>
+      </div>
+      <div class="rfj-preview-note">{{ runtime.isPreviewLoading ? '正在拼装…' : runtime.previewNoteText }}</div>
+      <div class="rfj-preview-filters">
+        <button
+          v-for="f in PREVIEW_FILTERS"
+          :key="f.key"
+          type="button"
+          class="rfj-btn rfj-preview-filter"
+          :aria-pressed="previewFilter === f.key"
+          @click="previewFilter = f.key"
+        >
+          {{ f.label }}
+        </button>
+      </div>
+      <div class="rfj-preview-body">
+        <div
+          v-for="row in previewRows"
+          :key="row.idx"
+          class="rfj-preview-item"
+          :class="{ 'is-range': row.section.isRange }"
+        >
+          <button type="button" class="rfj-preview-item-head" @click="togglePreviewItem(row.idx)">
+            <span class="rfj-preview-item-title">{{ row.section.title }}</span>
+            <span class="rfj-preview-item-badge">{{ row.section.badge }}</span>
+          </button>
+          <div v-if="openPreviewMap[row.idx]" class="rfj-preview-item-body">{{ row.section.content }}</div>
+        </div>
+        <div v-if="!previewRows.length" class="rfj-preview-empty">
+          {{ runtime.isPreviewLoading ? '拼装中…' : '没有可展示的段落' }}
+        </div>
+      </div>
     </div>
 
     <div class="rfj-footer">

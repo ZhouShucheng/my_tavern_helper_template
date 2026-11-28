@@ -68,19 +68,24 @@ function buildPlanOrTip() {
   }
 }
 
-async function doPreview() {
+async function openPreviewPage() {
   const plan = buildPlanOrTip();
   if (!plan) return;
-  isPreviewing.value = true;
-  tipText.value = '';
+  runtime.summaryTag = tagText.value || settings.data.defaultTag;
+  runtime.summaryCustomPrompt = promptText.value;
+  runtime.isSummaryModalOpen = false;
+  runtime.isPreviewLoading = true;
+  runtime.previewSections = [];
+  runtime.previewNoteText = '';
+  runtime.setActiveTab('summary-preview');
   try {
     const { sections, noteText } = await buildFullPromptSections(plan, true);
-    previewText.value = sections.map(s => `【${s.title}】\n${s.content}`).join('\n\n');
-    previewNote.value = noteText || '';
+    runtime.previewSections = sections;
+    runtime.previewNoteText = noteText;
   } catch (err: any) {
-    tipText.value = '预览失败：' + (err?.message || err);
+    runtime.previewNoteText = '预览失败：' + (err?.message || err);
   } finally {
-    isPreviewing.value = false;
+    runtime.isPreviewLoading = false;
   }
 }
 
@@ -156,16 +161,14 @@ watch(
         aria-label="总结提示词"
         placeholder="留空则使用默认提示词"
       ></textarea>
-
-      <div v-if="previewText" class="rfj-full" style="margin-top: 8px; flex: 1 1 auto">{{ previewText }}</div>
-      <div v-else class="rfj-modal-status">
-        {{ tipText || '提示：可先点「预览」检查拼装后的上下文，再确认生成。' }}
+      <div class="rfj-modal-status">
+        {{ tipText || '提示：可先点「预览提示词」检查将要发送的完整上下文，再确认生成。' }}
       </div>
 
       <div class="rfj-modal-footer">
         <button type="button" class="rfj-btn rfj-modal-cancel" @click="runtime.isSummaryModalOpen = false">取消</button>
-        <button type="button" class="rfj-btn rfj-modal-preview" :disabled="isPreviewing" @click="doPreview">
-          {{ isPreviewing ? '拼装中…' : '预览' }}
+        <button type="button" class="rfj-btn rfj-modal-preview" :disabled="isPreviewing" @click="openPreviewPage">
+          {{ isPreviewing ? '拼装中…' : '预览提示词' }}
         </button>
         <button
           type="button"
