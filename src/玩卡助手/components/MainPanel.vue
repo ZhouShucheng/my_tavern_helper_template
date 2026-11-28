@@ -15,7 +15,7 @@ import {
 } from '../core/floor';
 import { searchChatMessages } from '../core/search';
 import { callTavernApi } from '../core/tavern-api';
-import { getHostWindow } from '../core/host';
+import { getHostWindow, getTavernContentBounds } from '../core/host';
 import type { FloorStats, SearchMatchItem } from '../types';
 
 const runtime = useRuntimeStore();
@@ -234,11 +234,17 @@ async function setRangeHidden(hidden: boolean) {
 
 /* ───────────────── 总结（弹窗在 SummaryModal.vue 里，这里只负责打开） ───────────────── */
 function openSummaryModal() {
-  const max = stats.value.latestId;
-  if (!parseRange(sumRangeInput.value) && max >= 0) {
-    sumRangeInput.value = `${Math.max(0, max - 9)}-${max}`;
+  const raw = sumRangeInput.value.trim();
+  if (raw) {
+    // 首页已经填了区间，就直接带进弹窗，不再要求重输一遍
+    runtime.summaryRange = raw;
+  } else if (!parseRange(runtime.summaryRange)) {
+    const max = stats.value.latestId;
+    if (max >= 0) {
+      sumRangeInput.value = `${Math.max(0, max - 9)}-${max}`;
+      runtime.summaryRange = sumRangeInput.value;
+    }
   }
-  runtime.summaryRange = sumRangeInput.value;
   runtime.isSummaryModalOpen = true;
 }
 
@@ -295,10 +301,32 @@ function toggleExpand(id: number) {
   expandedId.value = expandedId.value === id ? null : id;
 }
 
+/** 展开全文 → 进入二级页（铺满酒馆内容区） */
+function openDetail(item: SearchMatchItem) {
+  runtime.detailFloor = item;
+  runtime.setActiveTab('floor-detail');
+}
+
+function backFromDetail() {
+  runtime.setActiveTab('search');
+}
+
+const detailItem = computed(() => runtime.detailFloor);
+
 async function jumpAndClose(id: number) {
+  const offset = settings.data.defaultOffset ?? -100;
+  // 酒馆分页时该楼可能还没渲染，先强制加载再定位
+  const el = await ensureFloorLoaded(id);
+  if (!el) {
+    showTip(`第 ${id} 楼还没加载出来，请稍等片刻再试一次`);
+    return;
+  }
   runtime.setPanelOpen(false);
   await nextTick();
-  stabilizedLocateFloor(id, settings.data.defaultOffset ?? -100);
+  stabilizedLocateFloor(id, offset);
+  peekFloorInDom(id);
+  // 从二级详情页跳走后，下次打开面板不要还停在详情页
+  if (runtime.activeTab === 'floor-detail') runtime.setActiveTab('search');
 }
 
 function roleText(role: string) {
@@ -325,9 +353,12 @@ const homePanelHeight = ref(0);
 /** 一级页面：首页 / 搜索 / 设置；其余（未来的二级及更低级页面）铺满酒馆 */
 const PRIMARY_TABS = ['home', 'search', 'settings'] as const;
 const isSecondaryTab = computed(() => !(PRIMARY_TABS as readonly string[]).includes(runtime.activeTab));
-const currentTabLabel = computed(() =>
-  runtime.activeTab === 'search' ? '搜索' : runtime.activeTab === 'settings' ? '设置' : '首页',
-);
+const currentTabLabel = computed(() => {
+  if (runtime.activeTab === 'search') return '搜索';
+  if (runtime.activeTab === 'settings') return '设置';
+  if (runtime.activeTab === 'floor-detail') return '楼层详情';
+  return '首页';
+});
 const tabMenuOpen = ref(false);
 
 function switchTab(tab: 'home' | 'search' | 'settings') {
@@ -355,15 +386,16 @@ const panelStyle = computed(() => {
   // 二级及更低级页面：铺满酒馆（避开顶部菜单 56px）。
   // 这里必须用像素尺寸：酒馆的 <html> 带 transform 且高度为 0，
   // 用 fixed + inset(百分比/auto) 会被压成 0 高。
+  // 二级及更低级页面：铺满酒馆内容区（#sheld）
+  // 即顶部菜单栏之下、包含输入框区域。必须用像素尺寸（html 带 transform、高 0）
   if (isSecondaryTab.value) {
-    const top = 56;
-    const pad = 8;
+    const b = getTavernContentBounds(8);
     return {
       position: 'fixed',
-      left: `${pad}px`,
-      top: `${top}px`,
-      width: `${Math.max(240, vw - pad * 2)}px`,
-      height: `${Math.max(240, vh - top - pad)}px`,
+      left: `${b.left}px`,
+      top: `${b.top}px`,
+      width: `${b.width}px`,
+      height: `${b.height}px`,
       maxHeight: 'none',
     };
   }
@@ -551,6 +583,7 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 显隐（已与跳转互换位置） -->
+      <div class="rfj-actions">
       <div class="rfj-vis-row">
         <input
           v-model="visInput"
@@ -581,6 +614,7 @@ onBeforeUnmount(() => {
 
       <div class="rfj-bottom-bar">
         <button type="button" class="rfj-btn rfj-latest" @click="jumpLatest">最新楼层</button>
+      </div>
       </div>
 
       <div class="rfj-tip" :class="{ 'rfj-tip-visible': !!tip }" role="status" aria-live="polite">{{ tip }}</div>
@@ -627,11 +661,8 @@ onBeforeUnmount(() => {
           <span class="rfj-result-id">第 {{ item.id }} 楼</span>
           <span class="rfj-result-role">{{ roleText(item.role) }}</span>
           <div class="rfj-result-text">{{ item.preview }}</div>
-          <div v-if="expandedId === item.id" class="rfj-full">{{ item.original }}</div>
           <div class="rfj-result-actions">
-            <button type="button" class="rfj-btn" @click="toggleExpand(item.id)">
-              {{ expandedId === item.id ? '收起全文' : '展开全文' }}
-            </button>
+            <button type="button" class="rfj-btn rfj-open-detail" @click="openDetail(item)">查看全文</button>
             <button type="button" class="rfj-btn" @click="jumpAndClose(item.id)">跳转到这楼</button>
           </div>
         </div>
@@ -667,6 +698,16 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- ══════════ 底部：一级页签（中间，点击弹起选项） + 设置（右下） ══════════ -->
+    <!-- ═══ 楼层详情（二级页面，铺满酒馆内容区）═══ -->
+    <div v-if="runtime.activeTab === 'floor-detail'" class="rfj-detail">
+      <div class="rfj-detail-head">
+        <button type="button" class="rfj-btn rfj-detail-back" @click="backFromDetail">返回</button>
+        <span class="rfj-detail-title">第 {{ detailItem?.id ?? '-' }} 楼· {{ detailItem ? roleText(detailItem.role) : '' }}</span>
+        <button type="button" class="rfj-btn rfj-detail-jump" @click="detailItem && jumpAndClose(detailItem.id)">跳转到这楼</button>
+      </div>
+      <div class="rfj-detail-body">{{ detailItem?.original || '（无内容）' }}</div>
+    </div>
+
     <div class="rfj-footer">
       <div></div>
       <div class="rfj-footer-center">

@@ -1,14 +1,35 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRuntimeStore } from '../stores/runtime';
 import { useSettingsStore } from '../stores/settings';
 import { buildSummaryGenerationPlan } from '../core/summary-tags';
 import { buildFullPromptSections } from '../core/summary-preview';
 import { runSummaryViaGenerate } from '../core/summary-runner';
+import { getHostWindow, getTavernContentBounds } from '../core/host';
 import { computeChatFloorStats } from '../core/floor';
 
 const runtime = useRuntimeStore();
 const settings = useSettingsStore();
+
+/** 弹窗范围 = 酒馆内容区（#sheld：菜单栏之下、含输入框），不是浏览器视口 */
+const backdropStyle = ref<Record<string, string>>({});
+function updateBackdropBounds() {
+  const b = getTavernContentBounds(0);
+  backdropStyle.value = { left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px` };
+}
+watch(
+  () => runtime.isSummaryModalOpen,
+  open => {
+    if (open) updateBackdropBounds();
+  },
+);
+onMounted(() => {
+  updateBackdropBounds();
+  getHostWindow().addEventListener('resize', updateBackdropBounds);
+});
+onBeforeUnmount(() => {
+  getHostWindow().removeEventListener('resize', updateBackdropBounds);
+});
 
 const promptText = ref(settings.data.defaultPrompt || '');
 const tagText = ref(settings.data.defaultTag || 'summary_context');
@@ -111,6 +132,7 @@ watch(
 <template>
   <div
     class="rfj-modal-backdrop"
+    :style="backdropStyle"
     :class="{ 'rfj-modal-open': runtime.isSummaryModalOpen }"
     role="dialog"
     aria-modal="true"

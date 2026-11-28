@@ -29,6 +29,7 @@ const rootClasses = computed(() => ({
   'rfj-open': runtime.isPanelOpen,
   'rfj-search-on': runtime.isPanelOpen && runtime.activeTab === 'search',
   'rfj-settings-on': runtime.isPanelOpen && runtime.activeTab === 'settings',
+  'rfj-detail-on': runtime.isPanelOpen && runtime.activeTab === 'floor-detail',
   'rfj-hide-ball': !!settings.data.hideFloatingBall,
   'rfj-range-active': !!runtime.activeRange,
 }));

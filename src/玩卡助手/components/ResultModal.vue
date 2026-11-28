@@ -1,10 +1,29 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue';
+import { onBeforeUnmount, onMounted, ref, computed, watch } from 'vue';
 import { useRuntimeStore } from '../stores/runtime';
 import { placeSummaryAtTargetFloor } from '../core/summary-runner';
 import { stabilizedLocateFloor } from '../core/floor';
 
+import { getHostWindow, getTavernContentBounds } from '../core/host';
 const runtime = useRuntimeStore();
+const backdropStyle = ref<Record<string, string>>({});
+function updateBackdropBounds() {
+  const b = getTavernContentBounds(0);
+  backdropStyle.value = { left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px` };
+}
+watch(
+  () => runtime.isResultModalOpen,
+  open => {
+    if (open) updateBackdropBounds();
+  },
+);
+onMounted(() => {
+  updateBackdropBounds();
+  getHostWindow().addEventListener('resize', updateBackdropBounds);
+});
+onBeforeUnmount(() => {
+  getHostWindow().removeEventListener('resize', updateBackdropBounds);
+});
 const expanded = ref(false);
 const targetFloorInput = ref('');
 const isInserting = ref(false);
@@ -78,6 +97,7 @@ async function jumpToInserted() {
 <template>
   <div
     class="rfj-res-backdrop"
+    :style="backdropStyle"
     :class="{ 'rfj-res-open': runtime.isResultModalOpen }"
     role="dialog"
     aria-modal="true"

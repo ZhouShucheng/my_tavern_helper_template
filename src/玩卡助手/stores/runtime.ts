@@ -1,11 +1,20 @@
 import { defineStore } from 'pinia';
 import type { CapturedRequestInfo, FloorItem, GenerateStatus, PreviewSection } from '../types';
 
+/**
+ * 页面层级：
+ *  - 一级页面（home/search/settings）：固定在首页尺寸
+ *  - 二级及更低级页面（floor-detail 等）：铺满酒馆内容区（#sheld）
+ */
+export type PageTab = 'home' | 'search' | 'settings' | 'floor-detail';
+
 export const useRuntimeStore = defineStore('rain-card-runtime', {
   state: () => ({
     // 基础 UI 面板与视图控制
     isPanelOpen: false,
-    activeTab: 'home' as 'home' | 'search' | 'settings',
+    activeTab: 'home' as PageTab,
+    /** 二级页面：当前查看详情的楼层（搜索页“展开全文”进入） */
+    detailFloor: null as FloorItem | null,
     
     // 楼层跳转相关
     maxFloorId: 0,
@@ -53,7 +62,7 @@ export const useRuntimeStore = defineStore('rain-card-runtime', {
     togglePanel() {
       this.isPanelOpen = !this.isPanelOpen;
     },
-    setActiveTab(tab: 'home' | 'search' | 'settings') {
+    setActiveTab(tab: PageTab) {
       this.activeTab = tab;
     },
     setSummaryStatus(status: Partial<GenerateStatus>) {

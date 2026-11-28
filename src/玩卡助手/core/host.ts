@@ -75,3 +75,46 @@ export function hostQuery<T extends Element = Element>(selector: string): T | nu
 export function hostCreate<K extends keyof HTMLElementTagNameMap>(tag: K): HTMLElementTagNameMap[K] {
   return getHostDocument().createElement(tag);
 }
+
+/**
+ * 酒馆「内容区」范围：#sheld
+ *  - 顶部菜单栏（#top-bar）之下
+ *  - 包含聊天区（#chat）和输入框区（#send_form）
+ * 二级及更低级页面统一铺满这个范围（不是浏览器视口）。
+ */
+export interface TavernContentBounds {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export function getTavernContentBounds(pad = 0): TavernContentBounds {
+  const doc = getHostDocument();
+  const win = getHostWindow();
+  const vw = win.innerWidth || 360;
+  const vh = win.innerHeight || 640;
+
+  const sheld = doc.getElementById('sheld');
+  if (sheld) {
+    const r = sheld.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      return {
+        left: Math.max(0, Math.round(r.left + pad)),
+        top: Math.max(0, Math.round(r.top + pad)),
+        width: Math.max(120, Math.round(r.width - pad * 2)),
+        height: Math.max(160, Math.round(r.height - pad * 2)),
+      };
+    }
+  }
+
+  // 回落：顶部菜单栏下方 → 视口底部
+  const topBar = doc.getElementById('top-bar') || doc.getElementById('top-settings-holder');
+  const top = topBar ? topBar.getBoundingClientRect().bottom : 30;
+  return {
+    left: pad,
+    top: Math.round(top + pad),
+    width: Math.max(120, Math.round(vw - pad * 2)),
+    height: Math.max(160, Math.round(vh - top - pad * 2)),
+  };
+}

@@ -219,5 +219,22 @@
 .rain-card-assistant-root .rfj-panel.rfj-subpage{max-width:none!important;max-height:none!important}
 .rfj-modal-host{position:static!important;width:auto!important;height:auto!important;z-index:auto!important;touch-action:auto!important;-webkit-user-select:auto!important;user-select:auto!important}
 .rfj-modal-host .rfj-modal-backdrop,
-.rfj-modal-host .rfj-res-backdrop{position:absolute!important;top:0!important;left:0!important;right:0!important;bottom:0!important;z-index:2147482100}
+.rfj-modal-host .rfj-res-backdrop{position:absolute!important;z-index:2147482100}
 .rfj-modal-host .rfj-res-backdrop{z-index:2147482200}
+
+/* ===== 布局 v3：操作区合并 / 楼层详情二级页 / 弹窗铺满酒馆内容区 ===== */
+.rain-card-assistant-root .rfj-actions{margin-top:8px;display:flex;flex-direction:column;gap:7px}
+.rain-card-assistant-root .rfj-actions .rfj-vis-row{margin-top:0}
+.rain-card-assistant-root .rfj-actions .rfj-row{margin-top:0}
+.rain-card-assistant-root .rfj-bottom-bar{margin-top:0;padding-top:0;border-top:0;background:transparent}
+.rain-card-assistant-root.rfj-detail-on .rfj-main,
+.rain-card-assistant-root.rfj-detail-on .rfj-search,
+.rain-card-assistant-root.rfj-detail-on .rfj-settings{display:none}
+.rain-card-assistant-root .rfj-detail{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:8px;overflow:hidden}
+.rain-card-assistant-root .rfj-detail-head{flex:0 0 auto;display:flex;align-items:center;gap:8px}
+.rain-card-assistant-root .rfj-detail-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:650;color:#4f433d}
+.rain-card-assistant-root .rfj-detail-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;font-size:12px;line-height:1.7;padding:9px;border-radius:11px;border:1px solid rgba(255,255,255,.6);background:rgba(255,255,255,.3);color:#544842}
+.rain-card-assistant-root .rfj-detail-back,.rain-card-assistant-root .rfj-detail-jump{height:30px;padding:0 10px;flex:0 0 auto}
+.rfj-modal-host .rfj-modal-backdrop{padding:0!important;align-items:stretch!important;justify-content:stretch!important}
+.rfj-modal-host .rfj-modal,
+.rfj-modal-host .rfj-res-modal{width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;border-radius:14px}
