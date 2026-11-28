@@ -81,6 +81,15 @@ export interface PreviewSection {
   content: string;
   isRange: boolean;
   openByDefault: boolean;
+  /**
+   * 可选：显式指定该条目出现在哪些筛选器（'all' | 'preset' | 'worldbook' | 'card' | 'floor' | 'other'）。
+   * 不传时按 kind 自动归入 'all' 和对应分类。
+   * 典型用途：
+   *   - Chat History 合并条目 → ['all', 'preset']
+   *   - 按楼号拆开的各楼层 → ['floor']
+   *   - 被插件合并进混合消息里的世界书/角色卡，单独抽一份给 ['worldbook'] / ['card'] 筛选看
+   */
+  visibleIn?: Array<'all' | 'preset' | 'worldbook' | 'card' | 'floor' | 'other'>;
 }
 
 export interface AuditResult {

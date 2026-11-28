@@ -346,8 +346,13 @@ const currentPreviewItem = computed(() => {
 const previewRows = computed(() => {
   const list = runtime.previewSections || [];
   const rows: Array<{ idx: number; section: any }> = [];
+  const filter = previewFilter.value;
   list.forEach((section, idx) => {
-    if (previewFilter.value !== 'all' && previewKindOf(section.kind) !== previewFilter.value) return;
+    if (Array.isArray(section.visibleIn) && section.visibleIn.length) {
+      if (!section.visibleIn.includes(filter)) return;
+    } else if (filter !== 'all' && previewKindOf(section.kind) !== filter) {
+      return;
+    }
     rows.push({ idx, section });
   });
   return rows;
@@ -846,7 +851,7 @@ onBeforeUnmount(() => {
 
         <div class="rfj-preview-body">
           <button
-            v-for="row in previewRows"
+            v-for="(row, rowIdx) in previewRows"
             :key="row.idx"
             type="button"
             class="rfj-preview-row"
@@ -855,7 +860,7 @@ onBeforeUnmount(() => {
             @pointermove="onRowPointerMove"
             @click="openPreviewDetail(row.idx)"
           >
-            <span class="rfj-preview-row-index">{{ row.idx + 1 }}</span>
+            <span class="rfj-preview-row-index">{{ rowIdx + 1 }}</span>
             <span class="rfj-preview-row-main">
               <span class="rfj-preview-item-title">{{ row.section.title }}</span>
               <span class="rfj-preview-item-badge">{{ row.section.badge }}</span>

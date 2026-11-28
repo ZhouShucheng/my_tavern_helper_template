@@ -1,24 +1,34 @@
 /**
- * 真实提示词预览（对齐魔法棒「提示词查看器」）
+ * 真实提示词预览（100% 照抄魔法棒「提示词查看器」）
  *
- * 原理：本脚本运行在酒馆同源 iframe（srcdoc，继承宿主 origin）中，
- * 通过带 webpackIgnore 的动态 import() 以绝对 URL 加载宿主页的真实 ESM 模块——
- * 拿到的是与酒馆页面同一个模块注册表里的活体单例（oai_settings / promptManager /
- * extension_prompts 全部共享）。
+ * ## 为什么之前对不上
+ * 魔法棒（酒馆助手 PromptViewer.vue）**不用** `dryRun = true`！
+ * 实测确认：「压缩相邻消息」插件在 `GENERATE_AFTER_DATA` 回调里明确写着
+ *   `if (dryRun || !enabled()) return;`
+ * 并在 `GENERATION_AFTER_COMMANDS` 同样写着 `if (dryRun) return;`。
+ * 所以凡是走 `dryRun = true` 或手工 `prepareOpenAIMessages` 的路径，压缩插件
+ * 与众多扩展根本**不会执行**，拿到的提示词和魔法棒完全不一样！
  *
- * 组装完全走酒馆真实管线 prepareOpenAIMessages(dryRun=true)：
- *   1) setExtensionPrompt 注入（与 Generate() 相同的键名与顺序）：
- *      - 清理旧 customDepthWI* / DEPTH_PROMPT*，清空 QUIET_PROMPT
- *      - 角色卡深度注释 DEPTH_PROMPT（depth 默认 4）
- *      - 世界书深度条目 customDepthWI_{depth}_{role}（getWorldInfoPrompt 真实激活结果）
- *      - 玩家人设 AT_DEPTH 注入（若启用）
- *   2) coreChat 构建（与 Generate() 一致）：
- *      - 过滤 is_system；逐层 getRegexedString(USER_INPUT/AI_OUTPUT, isPrompt+depth)
- *      - PromptReasoning 把思维链拼回消息
- *      - 区间楼层包 <tag>…</tag>（与真实总结注入相同形态）
- *      - 末尾追加 user 总结指令（真实请求的最后一条消息）
- *   3) getWorldInfoPrompt(chatForWI, maxContext, false) 真实世界书引擎
- *   4) prepareOpenAIMessages(dryRun=true)：prompt_order 顺序合并 + 深度注入 + 预算装填
+ * ## 魔法棒的真实做法（直接照抄）
+ * 1. 调用 `ctx.generate('normal', { automatic_trigger: true }, false)`（真实生成流程，`dryRun = false`）
+ * 2. 监听 `CHAT_COMPLETION_PROMPT_READY`：趁压缩插件还没合并，先快照酒馆的
+ *    `promptManager.messages.getCollection()`（含每条目的精确 `identifier`）与
+ *    `extensionPrompts`（含 `customDepthWI_*`、`DEPTH_PROMPT*` 深度注入）
+ * 3. 监听 `CHAT_COMPLETION_SETTINGS_READY`：此时所有插件（包含「压缩相邻消息」、
+ *    ST-Prompt-Template、正则、扩展等）**全部处理完毕**，拿到真正要发给 API 的
+ *    `data.messages`，并**立刻调用 `ctx.stopGeneration()`**！
+ *    `stopGeneration()` 会把酒馆的 `abortController.signal` 置为已中止，紧接着
+ *    `openai.js:2574` 的 `fetch(..., { signal })` 在发出任何网络请求前直接抛出
+ *    `AbortError`，`finishGenerating()` 捕获退出——**零 HTTP 请求、零聊天记录写入**。
+ *
+ * ## 各筛选视图的呈现规则（逐条满足用户要求）
+ * - 「全部」：直接对应魔法棒「提示词查看器」拦截到的真实消息序列。
+ *   如果未开压缩插件，连续/分散的 `chatHistory` 会被合成为 **1 个** `Chat History` 条目；
+ *   如果开了压缩插件，本身就已被插件合并成一整条（如 `<observed_piece>…</observed_piece>`），
+ *   同样作为**唯一 1 个** `Chat History` 条目，位置、内容与魔法棒 100% 一致。
+ * - 「预设」：所有独立/合并预设条目 + **1 个 `Chat History` 条目**（打开详情即为魔法棒里的全部楼层合集）。
+ * - 「世界书」「角色卡 / 人设」：既保留独立条目，也会从集合/深度注入里把被插件并进大块的内容单独提取到对应分类，避免切换按钮后找不到。
+ * - 「消息楼层」：以楼号 `#0`、`#1`… 逐条展开（不合并），使用队列匹配避免相同内容的多个 user 消息全部撞到 `#1`，排除 `customDepthWI_*` 等非聊天楼层注入，并完整保留总结区间 `<tag>` / `</tag>` 标记。
  */
 
 import type { PreviewSection, SummaryGenerationPlan, VisibleFloorInfo } from '../types';
@@ -43,24 +53,11 @@ function getHostWindow(): Window {
 
 let modulesPromise: Promise<Record<string, any>> | null = null;
 
-/** 需要加载的酒馆模块（路径 → 返回对象里的键） */
 const HOST_MODULE_MAP: Array<[string, string]> = [
   ['/script.js', 'script'],
   ['/scripts/openai.js', 'openai'],
-  ['/scripts/world-info.js', 'worldinfo'],
-  ['/scripts/power-user.js', 'poweruser'],
-  ['/scripts/extensions/regex/engine.js', 'regex'],
-  ['/scripts/reasoning.js', 'reasoning'],
 ];
 
-/**
- * 本脚本运行在 about:srcdoc 的 iframe 里（location.origin === "null"），
- * 从 iframe 内部 import(宿主URL) 会被浏览器按「跨源加载」拒绝：
- *   Failed to resolve module specifier ... The base URL is about:blank
- *   because import() is called from a CORS-cross-origin ...
- * 所以必须借宿主文档自己做导入：往宿主 <head> 插一个 inline <script type="module">，
- * 它继承宿主的 origin，import 到的就是酒馆页面同一个模块实例（单例共享）。
- */
 function importInHostDocument(paths: string[]): Promise<Record<string, any>> {
   const doc = getHostWindow().document;
   const token = `rfj_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -73,7 +70,6 @@ function importInHostDocument(paths: string[]): Promise<Record<string, any>> {
       delete (getHostWindow() as any)[resultKey];
     };
 
-    // 宿主脚本把结果写回 window[resultKey]，本函数轮询取回
     const script = doc.createElement('script');
     script.type = 'module';
     script.textContent = [
@@ -116,8 +112,8 @@ async function loadHostModules(): Promise<Record<string, any>> {
     HOST_MODULE_MAP.forEach(([, key], i) => {
       mods[key] = list[i] || null;
     });
-    if (!mods.script || !mods.openai || !mods.worldinfo || !mods.regex) {
-      throw new Error('无法加载酒馆核心模块（script.js / openai.js / world-info.js / regex engine）');
+    if (!mods.script || !mods.openai) {
+      throw new Error('无法加载酒馆核心模块（script.js / openai.js）');
     }
     return mods;
   })().catch(err => {
@@ -127,12 +123,7 @@ async function loadHostModules(): Promise<Record<string, any>> {
   return modulesPromise;
 }
 
-/* ───────────────────────── 常量（与酒馆一致） ───────────────────────── */
-
-const EP_TYPE_IN_PROMPT = 0; // extension_prompt_types.IN_PROMPT
-const EP_TYPE_IN_CHAT = 1; // extension_prompt_types.IN_CHAT
-const WI_DEPTH_PREFIX = 'customDepthWI'; // inject_ids.CUSTOM_WI_DEPTH
-const DEPTH_PROMPT_KEY = 'DEPTH_PROMPT'; // inject_ids.DEPTH_PROMPT
+/* ───────────────────────── 常量 ───────────────────────── */
 
 const IDENT_TITLES: Record<string, string> = {
   worldInfoBefore: '世界书 · 角色定义前',
@@ -158,12 +149,217 @@ const IDENT_TITLES: Record<string, string> = {
   newMainChat: '新聊天提示',
   emptyUserMessageReplacement: '空用户消息替代',
   continueNudge: '继续提示',
+  chatHistory: 'Chat History',
+  controlPrompts: '控制提示（末尾）',
 };
 
-function deleteExtensionPromptKeys(ep: Record<string, any>, prefixes: string[]) {
-  for (const key of Object.keys(ep)) {
-    if (prefixes.some(p => key === p || key.startsWith(p))) delete ep[key];
+const WORLDBOOK_IDS = new Set(['worldInfoBefore', 'worldInfoAfter', 'authorsNote']);
+const CARD_IDS = new Set([
+  'charDescription',
+  'charPersonality',
+  'scenario',
+  'personaDescription',
+  'dialogueExamples',
+]);
+
+/* ───────────────────────── 总结形态临时注入与还原 ───────────────────────── */
+
+function applySummaryShape(
+  ctx: any,
+  plan: SummaryGenerationPlan,
+): { restore: () => void; appendedText: string } {
+  const chat: any[] = Array.isArray(ctx.chat) ? ctx.chat : [];
+  const openTag = `<${plan.tag}>`;
+  const closeTag = `</${plan.tag}>`;
+
+  const snapshot = chat.map(item => ({ item, mes: item?.mes }));
+  const originLen = chat.length;
+
+  for (const f of plan.allVisibleFloors) {
+    if (!f.inRange) continue;
+    const item = chat[f.id];
+    if (!item) continue;
+    const body = String(item.mes ?? '');
+    if (f.isFirstInRange && f.isLastInRange) item.mes = `${openTag}\n${body}\n${closeTag}`;
+    else if (f.isFirstInRange) item.mes = `${openTag}\n${body}`;
+    else if (f.isLastInRange) item.mes = `${body}\n${closeTag}`;
   }
+
+  const appendedText = String(plan.promptText ?? '').trim();
+  if (appendedText) {
+    chat.push({
+      name: ctx.name1,
+      is_user: true,
+      is_system: false,
+      send_date: Date.now(),
+      mes: appendedText,
+      extra: {},
+    });
+  }
+
+  return {
+    appendedText,
+    restore: () => {
+      for (const s of snapshot) {
+        if (s.item) s.item.mes = s.mes;
+      }
+      chat.length = originLen;
+    },
+  };
+}
+
+/* ───────────────────────── 虚假生成请求 + 拦截 ───────────────────────── */
+
+interface CollectionMsg {
+  identifier: string;
+  role: string;
+  content: string;
+  name?: string;
+}
+
+interface ExtensionInjection {
+  key: string;
+  role: string;
+  depth: number;
+  content: string;
+}
+
+interface InterceptResult {
+  /** 最终要发给 API 的消息数组（与魔法棒提示词查看器完全一致） */
+  finalMessages: Array<{ role: string; content: string }>;
+  /** 压缩/插件合并之前的集合平铺（用于精确溯源标识符与拆楼层） */
+  preItems: CollectionMsg[];
+  /** 聊天中注入的深度扩展内容（customDepthWI_* / DEPTH_PROMPT*） */
+  depthInjections: ExtensionInjection[];
+}
+
+function roleNameFromNum(role: any): string {
+  if (role === 1 || role === 'user') return 'user';
+  if (role === 2 || role === 'assistant') return 'assistant';
+  return 'system';
+}
+
+function flattenMsgContent(raw: any): string {
+  if (typeof raw === 'string') return raw;
+  if (Array.isArray(raw)) {
+    return raw
+      .map(part => {
+        if (!part || typeof part !== 'object') return '';
+        if (part.type === 'text') return String(part.text ?? '');
+        if (part.type === 'image_url') return `[Image]`;
+        if (part.type === 'video_url') return `[Video]`;
+        return JSON.stringify(part);
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  return String(raw ?? '');
+}
+
+async function runInterceptedGenerate(ctx: any, openai: any): Promise<InterceptResult> {
+  const eventSource = ctx.eventSource;
+  const eventTypes = ctx.eventTypes;
+  if (!eventSource || !eventTypes) throw new Error('无法访问酒馆事件总线');
+  if (typeof ctx.generate !== 'function' || typeof ctx.stopGeneration !== 'function') {
+    throw new Error('当前酒馆上下文缺少 generate / stopGeneration');
+  }
+
+  let preItems: CollectionMsg[] = [];
+  let depthInjections: ExtensionInjection[] = [];
+  let finalMessages: Array<{ role: string; content: string }> | null = null;
+
+  const snapshotPre = () => {
+    try {
+      const cols: any[] = openai.promptManager?.messages?.getCollection?.() || [];
+      const list: CollectionMsg[] = [];
+      for (const col of cols) {
+        const id = String(col.identifier || '');
+        let msgs: any[] = [];
+        try {
+          msgs = col.getCollection() || [];
+        } catch {
+          msgs = [];
+        }
+        for (const m of msgs) {
+          const content = flattenMsgContent(m?.content);
+          if (!content.trim()) continue;
+          list.push({
+            identifier: id,
+            role: String(m?.role || 'system'),
+            content,
+            name: m?.name,
+          });
+        }
+      }
+      preItems = list;
+    } catch {
+      preItems = [];
+    }
+
+    try {
+      const ep: Record<string, any> = ctx.extensionPrompts || {};
+      const list: ExtensionInjection[] = [];
+      for (const k of Object.keys(ep)) {
+        const v = ep[k];
+        const content = String(v?.value ?? '').trim();
+        if (!content) continue;
+        // 只记录深度注入（position === 1），用于区分聊天记录中的非楼层内容
+        if (v?.position === 1) {
+          list.push({
+            key: k,
+            role: roleNameFromNum(v.role),
+            depth: Number(v.depth ?? 0),
+            content,
+          });
+        }
+      }
+      depthInjections = list;
+    } catch {
+      depthInjections = [];
+    }
+  };
+
+  const onPromptReady = () => {
+    snapshotPre();
+  };
+
+  const onSettingsReady = (data: any) => {
+    if (!preItems.length) snapshotPre();
+    const raw = Array.isArray(data?.messages) ? data.messages : [];
+    finalMessages = raw
+      .map((m: any) => ({
+        role: String(m?.role || 'system'),
+        content: flattenMsgContent(m?.content),
+      }))
+      .filter((m: { content: string }) => m.content.trim().length > 0);
+    // 关键：同步中止生成，拦截在 fetch 之前（100% 照抄魔法棒 PromptViewer）
+    try {
+      ctx.stopGeneration();
+    } catch {
+      /* ignore */
+    }
+  };
+
+  eventSource.on(eventTypes.CHAT_COMPLETION_PROMPT_READY, onPromptReady);
+  eventSource.on(eventTypes.CHAT_COMPLETION_SETTINGS_READY, onSettingsReady);
+  try {
+    try {
+      await ctx.generate('normal', { automatic_trigger: true }, false);
+    } catch (err: any) {
+      // fetch 被 stopGeneration() 中止时可能抛出 AbortError，属于预期拦截行为
+      const name = String(err?.name || '');
+      if (name !== 'AbortError' && !finalMessages) throw err;
+    }
+  } finally {
+    eventSource.removeListener(eventTypes.CHAT_COMPLETION_PROMPT_READY, onPromptReady);
+    eventSource.removeListener(eventTypes.CHAT_COMPLETION_SETTINGS_READY, onSettingsReady);
+  }
+
+  const captured = finalMessages as Array<{ role: string; content: string }> | null;
+  if (!captured || !captured.length) {
+    throw new Error('未能截获 CHAT_COMPLETION_SETTINGS_READY（请确认已连接聊天补全预设）');
+  }
+  return { finalMessages: captured, preItems, depthInjections };
 }
 
 /* ───────────────────────── 主入口 ───────────────────────── */
@@ -172,9 +368,7 @@ export async function buildRealPromptSections(
   plan: SummaryGenerationPlan,
 ): Promise<RealPromptBuildResult> {
   const mods = await loadHostModules();
-  const { openai, worldinfo, poweruser, regex, reasoning } = mods;
-  // script.js 的导出本函数不直接用（角色卡字段走 ctx.getCharacterCardFields），
-  // 但必须加载：它的副作用保证宿主酒馆核心单例已初始化。
+  const { openai } = mods;
   void mods.script;
 
   const ctx = (getHostWindow() as any).SillyTavern?.getContext?.();
@@ -184,359 +378,421 @@ export async function buildRealPromptSections(
       '当前酒馆 API 不是「聊天补全」（当前：' + (ctx?.mainApi || '未知') + '），该预览仅支持聊天补全类 API',
     );
   }
-  // dryRun 时 promptManager 需要有 activeCharacter 才能组装（酒馆运行中已就绪；兜底补一次）
+
   const pmAny: any = openai.promptManager;
   if (!pmAny?.activeCharacter) {
     pmAny.activeCharacter = { id: ctx.characterId, name: ctx.name2 };
   }
 
-  const oai: any = openai.oai_settings;
-  const pu: any = poweruser?.power_user ?? {};
-  const ep: Record<string, any> = ctx.extensionPrompts; // 活体注入表（与酒馆共享）
-  const tag = plan.tag;
-  const openTag = `<${tag}>`;
-  const closeTag = `</${tag}>`;
-
-  /* ── 1) 注入准备（与 Generate() 相同的键名与动作） ── */
-  deleteExtensionPromptKeys(ep, [WI_DEPTH_PREFIX, DEPTH_PROMPT_KEY]);
-  ctx.setExtensionPrompt('QUIET_PROMPT', '', EP_TYPE_IN_PROMPT, 0, true);
-
-  // 角色卡字段（宏已由酒馆 baseChatReplace 展开）
-  const fields = await ctx.getCharacterCardFields();
-  const character = ctx.characters?.[ctx.characterId] || {};
-  const charDepthPromptText: string = fields.charDepthPrompt || '';
-  const charDepthDepth = Number(character.data?.extensions?.depth_prompt?.depth ?? 4);
-  const charDepthRoleName = String(character.data?.extensions?.depth_prompt?.role ?? 'system');
-  const roleNumberByName = (name: string): number =>
-    name === 'user' ? 1 : name === 'assistant' ? 2 : 0;
-  ctx.setExtensionPrompt(
-    DEPTH_PROMPT_KEY,
-    charDepthPromptText,
-    EP_TYPE_IN_CHAT,
-    charDepthDepth,
-    true,
-    roleNumberByName(charDepthRoleName),
-  );
-
-  // 玩家人设 AT_DEPTH 注入（IN_PROMPT 情形由 openai.js 内部处理，无需注入）
-  const personaDesc = String(pu.persona_description || '').trim();
-  const P_POS = poweruser?.persona_description_positions;
-  if (personaDesc && P_POS && pu.persona_description_position === P_POS.AT_DEPTH) {
-    ctx.setExtensionPrompt(
-      DEPTH_PROMPT_KEY,
-      personaDesc,
-      EP_TYPE_IN_CHAT,
-      Number(pu.persona_description_depth ?? 4),
-      true,
-      roleNumberByName(String(pu.persona_description_role ?? 'system')),
-    );
+  /* ── 1) 注入总结形态 → 发虚假生成请求并在发往 API 前拦截 → 还原 ── */
+  const shaped = applySummaryShape(ctx, plan);
+  let intercepted: InterceptResult;
+  try {
+    intercepted = await runInterceptedGenerate(ctx, openai);
+  } finally {
+    shaped.restore();
   }
 
-  /* ── 2) coreChat 构建（与 Generate() 一致） ── */
-  const rawChat: any[] = Array.isArray(ctx.chat) ? ctx.chat : [];
-  const coreChat: any[] = [];
-  rawChat.forEach((chatItem, rawIdx) => {
-    if (chatItem?.is_system) return; // 系统楼层不进入请求（is_hidden 在当前版本即 is_system）
-    const regexType = chatItem.is_user ? regex.regex_placement.USER_INPUT : regex.regex_placement.AI_OUTPUT;
-    coreChat.push({
-      ...chatItem,
-      mes: String(chatItem.mes ?? ''),
-      // 楼层号 = 原始 chat 数组下标（酒馆 mesid 约定）。
-      // 必须显式挂到新对象上：coreChat 是展开出来的新对象，
-      // 用 WeakMap 按原对象查会全部查不到，楼层条目就会整体丢失。
-      __floorId: rawIdx,
-      __regexType: regexType,
-    });
-  });
-  // 正则深度要用「从末尾倒数」的位置，必须等 coreChat 长度确定后再算
-  for (let i = 0; i < coreChat.length; i++) {
-    const depth = coreChat.length - i - 1;
-    let message = regex.getRegexedString(coreChat[i].mes, coreChat[i].__regexType, { isPrompt: true, depth });
-    const titles: string[] = [];
-    if (coreChat[i]?.extra?.append_title && coreChat[i]?.extra?.title) titles.push(coreChat[i].extra.title);
-    if (Array.isArray(coreChat[i]?.extra?.media)) {
-      for (const mediaItem of coreChat[i].extra.media) {
-        if (mediaItem?.title && mediaItem?.append_title) titles.push(mediaItem.title);
-      }
-    }
-    if (titles.length > 0) message = `${message}\n\n${titles.join('\n\n')}`;
-    coreChat[i].mes = message;
-  }
+  const { finalMessages, preItems, depthInjections } = intercepted;
 
-  // 思维链拼回（与 Generate() 相同）
-  if (reasoning?.PromptReasoning) {
-    try {
-      const promptReasoning = new reasoning.PromptReasoning();
-      for (let i = coreChat.length - 1; i >= 0; i--) {
-        const rDepth = coreChat.length - i - 1;
-        // 注意：这里必须就地改 mes，不能换新对象，否则 __floorId 会丢
-        coreChat[i].mes = promptReasoning.addToMessage(
-          coreChat[i].mes,
-          regex.getRegexedString(
-            String(coreChat[i].extra?.reasoning ?? ''),
-            regex.regex_placement.REASONING,
-            { isPrompt: true, depth: rDepth },
-          ),
-          false,
-          coreChat[i].extra?.reasoning_duration,
-        );
-        if (promptReasoning.isLimitReached()) break;
-      }
-    } catch {
-      /* reasoning 配置异常时忽略 */
-    }
-  }
-
-  /* ── 3) 楼层区间标记（与真实总结注入相同形态） ── */
-  // plan.allVisibleFloors 里的 id 就是原始 chat 下标（readAllChatMessagesSafe 的 message_id）
-  const floorMetaById = new Map<number, VisibleFloorInfo>();
-  for (const f of plan.allVisibleFloors) floorMetaById.set(f.id, f);
-
-  for (const item of coreChat) {
-    const fid = item.__floorId as number | undefined;
-    const meta = fid == null ? undefined : floorMetaById.get(fid);
-    if (!meta || !meta.inRange) continue;
-    let content = String(item.mes ?? '');
-    if (meta.isFirstInRange && meta.isLastInRange) content = `${openTag}\n${content}\n${closeTag}`;
-    else if (meta.isFirstInRange) content = `${openTag}\n${content}`;
-    else if (meta.isLastInRange) content = `${content}\n${closeTag}`;
-    item.mes = content;
-  }
-
-  // 末尾追加总结指令（真实请求的最后一条 user 消息）
-  const chatForRequest: any[] = [
-    ...coreChat,
-    { name: ctx.name1, mes: plan.promptText, is_user: true, is_system: false, extra: {} },
-  ];
-
-  /* ── 4) 真实世界书引擎 + 深度注入 ── */
-  const maxContext = Number(oai?.openai_max_context ?? 8192);
-  const chatForWI = chatForRequest.map(x => x.mes).reverse(); // world_info_include_names 默认 false
-  const wi = await worldinfo.getWorldInfoPrompt(chatForWI, maxContext, false);
-  if (Array.isArray(wi.worldInfoDepth)) {
-    for (const e of wi.worldInfoDepth) {
-      const key = `${WI_DEPTH_PREFIX}_${e.depth}_${e.role}`;
-      ctx.setExtensionPrompt(key, (e.entries || []).join('\n'), EP_TYPE_IN_CHAT, e.depth, false, e.role);
-    }
-  }
-
-  // 注入内容 → 标题映射（用于把聊天历史里的深度注入精确归类）
-  const injectedByContent = new Map<string, { title: string; role: string; kind: string; badge: string }>();
-  const registerInjection = (key: string, title: string, roleName: string, kind: string, badge: string) => {
-    const content = String(ep[key]?.value ?? '').trim();
-    if (content) injectedByContent.set(content, { title, role: roleName, kind, badge });
-  };
-  if (Array.isArray(wi.worldInfoDepth)) {
-    for (const e of wi.worldInfoDepth) {
-      registerInjection(
-        `${WI_DEPTH_PREFIX}_${e.depth}_${e.role}`,
-        `世界书深度注入 (depth=${e.depth})`,
-        e.role === 1 ? 'user' : e.role === 2 ? 'assistant' : 'system',
-        'worldbook',
-        `世界书 · 深度 ${e.depth}`,
-      );
-    }
-  }
-  if (charDepthPromptText.trim()) {
-    registerInjection(DEPTH_PROMPT_KEY, '角色卡 · 深度注释（A/N）', charDepthRoleName, 'card', `角色卡 · depth=${charDepthDepth}`);
-  }
-  if (personaDesc && P_POS && pu.persona_description_position === P_POS.AT_DEPTH) {
-    registerInjection(DEPTH_PROMPT_KEY, '玩家人设（深度注入）', String(pu.persona_description_role ?? 'system'), 'card', '人设 · 深度注入');
-  }
-
-  /* ── 5) 酒馆真实管线组装（dryRun=true） ── */
-  // 关键对齐：setOpenAIMessages 内部会做 \r 去除、wrap_in_quotes、names_behavior 处理、
-  // IGNORE_SYMBOL（隐藏楼层）跳过——这里不预写名字前缀，全部交给它。
-  const messages = openai.setOpenAIMessages(chatForRequest);
-  const messageExamples = openai.setOpenAIMessageExamples(parseMesExamplesLocal(fields.mesExamples || ''));
-  const [chat] = await openai.prepareOpenAIMessages(
-    {
-      name2: ctx.name2,
-      charDescription: fields.description || '',
-      charPersonality: fields.personality || '',
-      scenario: fields.scenario || '',
-      worldInfoBefore: wi.worldInfoBefore || '',
-      worldInfoAfter: wi.worldInfoAfter || '',
-      extensionPrompts: ep,
-      bias: '',
-      type: 'normal',
-      quietPrompt: '',
-      cyclePrompt: undefined,
-      systemPromptOverride: fields.system || '',
-      jailbreakPromptOverride: fields.jailbreak || '',
-      messages,
-      messageExamples,
-    },
-    true,
-  );
-
-  if (!Array.isArray(chat) || !chat.length) {
-    throw new Error('酒馆管线返回空结果（请检查预设/角色是否正常加载）');
-  }
-
-  /* ── 6) 结构化拆条目：优先用 promptManager 的 MessageCollection（含 identifier 与 token） ── */
-  const sections: PreviewSection[] = [];
+  /* ── 2) 预设条目名称映射 ── */
   const promptsArr: any[] = Array.isArray(ctx.chatCompletionSettings?.prompts)
     ? ctx.chatCompletionSettings.prompts
     : [];
   const promptNameById = new Map<string, string>();
   for (const p of promptsArr) if (p && p.identifier) promptNameById.set(p.identifier, p.name || '');
 
-  const collections: any[] = (() => {
-    try {
-      const root = openai.promptManager?.messages;
-      return root?.getCollection?.() || [];
-    } catch {
-      return [];
-    }
-  })();
-
-  // 楼层最终文本 → 楼层元信息。
-  // 关键：chatHistory 里的内容是 setOpenAIMessages 处理后的文本（去了 \r、可能加了
-  // "名字: " 前缀、可能被 wrap_in_quotes 包引号），所以这里必须用同样的规则再算一遍，
-  // 直接拿 coreChat[i].mes 去匹配会全部匹配不上 → 楼层条目整体丢失。
-  const namesBehavior = Number(oai?.names_behavior ?? 0); // 0=NONE 1=DEFAULT 2=CONTENT 3=COMPLETION
-  const wrapInQuotes = !!oai?.wrap_in_quotes;
-  const NARRATOR_TYPE = 'narrator';
-  const finalTextOf = (item: any): string => {
-    let role = item.is_user ? 'user' : 'assistant';
-    if (item?.extra?.type === NARRATOR_TYPE) role = 'system';
-    let content = String(item.mes ?? '');
-    if (namesBehavior === 1 || namesBehavior === 2) {
-      const isNarrator = item?.extra?.type === NARRATOR_TYPE;
-      const isGroupOrSendas = namesBehavior === 2 || !!item?.force_avatar;
-      if (!isNarrator && isGroupOrSendas && item?.name) content = `${item.name}: ${content}`;
-    }
-    content = content.replace(/\r/gm, '');
-    if (role === 'user' && wrapInQuotes) content = `"${content}"`;
-    return content;
+  const labelOfItem = (item: CollectionMsg): string => {
+    if (IDENT_TITLES[item.identifier]) return IDENT_TITLES[item.identifier];
+    const presetName = item.name || promptNameById.get(item.identifier);
+    return presetName ? `预设: ${presetName}` : `预设条目 ${item.identifier}`;
   };
 
-  const floorTextMap = new Map<string, VisibleFloorInfo>();
-  for (const item of coreChat) {
-    // 末尾追加的总结指令没有 __floorId，会被自然跳过，不会污染映射
-    const fid = item.__floorId as number | undefined;
-    const meta = fid == null ? undefined : floorMetaById.get(fid);
-    if (meta) floorTextMap.set(finalTextOf(item), meta);
-  }
+  const kindOfId = (id: string): string => {
+    if (WORLDBOOK_IDS.has(id)) return 'worldbook';
+    if (CARD_IDS.has(id)) return 'card';
+    if (id === 'chatHistory') return 'preset';
+    if (promptNameById.has(id)) return 'preset';
+    return 'other';
+  };
 
-  const tokBadge = (m: any) => (m?.tokens ? ` · ${m.tokens}t` : '');
+  /* ── 3) 从 preItems 分离出三类特征：非 chatHistory 条目、chatHistory 条目、深度注入 ── */
+  const presetAndMetaPre = preItems.filter(p => p.identifier !== 'chatHistory');
+  const chatHistoryPre = preItems.filter(p => p.identifier === 'chatHistory');
 
-  if (collections.length) {
-    for (const col of collections) {
-      const id = String(col.identifier || '');
-      let msgs: any[] = [];
-      try {
-        msgs = col.getCollection() || [];
-      } catch {
-        msgs = [];
-      }
-      // 未激活的预设条目在集合里依然存在，但 content 为空字符串，
-      // 真正发送时会被过滤掉 —— 这里必须同样跳过，否则「全部」条目数会远多于实际消息数。
-      msgs = msgs.filter(m => String(m.content ?? '').trim().length > 0);
-      if (!msgs.length) continue;
+  // 用于在压缩合并后的长消息中匹配「包含哪些子条目」：取去首尾空白后的前 40 字与精确文本
+  const snippetOf = (text: string): string => {
+    const lines = text
+      .split('\n')
+      .map(s => s.trim())
+      .filter(s => s.length >= 6);
+    return lines[0] ? lines[0].slice(0, 40) : text.trim().slice(0, 40);
+  };
 
-      if (id === 'chatHistory') {
-        // 兜底：按顺序与请求里的非系统楼层（不含末尾总结指令）一一对应。
-        // 文本精确匹配正常情况都能命中；万一酒馆改了前缀/引号规则导致匹配不上，
-        // 也不会让整段聊天历史被标成「未匹配楼层」。
-        const requestFloors = chatForRequest.filter(x => typeof x.__floorId === 'number');
-        const byOrder = (i: number): VisibleFloorInfo | undefined => {
-          const it = requestFloors[i];
-          if (!it) return undefined;
-          return floorMetaById.get(it.__floorId as number);
-        };
+  // 非 chatHistory 条目集合，用于区分哪些内容是 preset 自带（例如 {{lastUserMessage}}）
+  const presetExactSet = new Set(presetAndMetaPre.map(p => p.content.trim()));
 
-        for (let mi = 0; mi < msgs.length; mi++) {
-          const m = msgs[mi];
-          const content = String(m.content ?? '');
-          const inj = injectedByContent.get(content.trim());
-          if (inj) {
-            sections.push({
-              kind: inj.kind,
-              title: inj.title,
-              role: inj.role,
-              badge: `${inj.badge}${tokBadge(m)}`,
-              content,
-              isRange: false,
-              openByDefault: false,
-            });
-            continue;
-          }
-          const meta = floorTextMap.get(content.trim()) ?? byOrder(mi);
-          if (meta) {
-            let badge: string = meta.role;
-            if (meta.isFirstInRange && meta.isLastInRange) badge = `${meta.role} · 外层 <${tag}>…</${tag}>`;
-            else if (meta.isFirstInRange) badge = `${meta.role} · 起点 <${tag}>`;
-            else if (meta.isLastInRange) badge = `${meta.role} · 终点 </${tag}>`;
-            else if (meta.inRange) badge = `${meta.role} · 区间内`;
-            sections.push({
-              kind: meta.inRange ? 'range_wrapped' : 'chat_floor',
-              floorId: meta.id,
-              title: `#${meta.id} ${meta.role}${meta.name ? ` (${meta.name})` : ''}${meta.inRange ? ' · 总结区间' : ''}`,
-              role: meta.role,
-              badge: `${badge}${tokBadge(m)}`,
-              content,
-              isRange: meta.inRange,
-              openByDefault: meta.isFirstInRange || meta.isLastInRange,
-            });
-            continue;
-          }
-          sections.push({
-            kind: 'other',
-            title: '聊天消息（未匹配楼层）',
-            role: m.role,
-            badge: `${m.role}${tokBadge(m)}`,
-            content,
-            isRange: false,
-            openByDefault: false,
-          });
-        }
-        continue;
-      }
-
-      // 非 chatHistory 集合（预设条目 / 系统标记 / 控制提示）
-      for (const m of msgs) {
-        const known = IDENT_TITLES[id];
-        const presetName = promptNameById.get(id);
-        const title = known ? known : presetName ? `预设: ${presetName}` : `预设条目 ${id}`;
-        sections.push({
-          kind: kindOfIdentifier(id, promptNameById),
-          title,
-          role: m.role,
-          badge: `${m.role}${tokBadge(m)}${m.name ? ` · ${m.name}` : ''}`,
-          content: String(m.content ?? ''),
-          isRange: false,
-          openByDefault: false,
-        });
-      }
-    }
-  } else {
-    // 回退：从扁平 chat 数组粗粒度展示
-    for (const m of chat) {
-      sections.push({
+  // 深度注入内容 → 分类/标题
+  const depthByExact = new Map<string, { title: string; kind: string; depth: number; role: string }>();
+  for (const inj of depthInjections) {
+    if (inj.key.startsWith('customDepthWI')) {
+      depthByExact.set(inj.content, {
+        title: `世界书深度注入 (depth=${inj.depth})`,
+        kind: 'worldbook',
+        depth: inj.depth,
+        role: inj.role,
+      });
+    } else if (inj.key.startsWith('DEPTH_PROMPT')) {
+      depthByExact.set(inj.content, {
+        title: `角色卡 / 人设 · 深度注释 (depth=${inj.depth})`,
+        kind: 'card',
+        depth: inj.depth,
+        role: inj.role,
+      });
+    } else if (inj.key.includes('压缩相邻消息')) {
+      depthByExact.set(inj.content, {
+        title: '插件标记（压缩相邻消息）',
         kind: 'other',
-        title: IDENT_TITLES[String((m as any).identifier || '')] || '消息',
-        role: m.role,
-        badge: m.role,
-        content: String(m.content ?? ''),
-        isRange: false,
-        openByDefault: false,
+        depth: inj.depth,
+        role: inj.role,
       });
     }
   }
 
-  // 末尾的总结指令（真实请求最后一条 user 消息）在 chatHistory 集合里没有独立标识，
-  // 上面按内容匹配也匹配不到（它没有 __floorId），这里显式补一条，保证「全部」条目
-  // 与真实发送的消息一一对应。
-  sections.push({
-    kind: 'other',
-    title: '总结指令（末尾 user 消息）',
-    role: 'user',
-    badge: `user · 真实请求的最后一条`,
-    content: String(plan.promptText ?? ''),
-    isRange: false,
-    openByDefault: false,
+  // 从 chatHistoryPre 里排除掉深度注入与总结指令，剩下的就是「真正的聊天楼层」
+  const chatFloorPre = chatHistoryPre.filter(item => {
+    const t = item.content.trim();
+    if (depthByExact.has(t)) return false;
+    if (shaped.appendedText && t === shaped.appendedText) return false;
+    return true;
+  });
+
+  // 用于把每条最终消息判定为「是不是 Chat History」的特征样本（排掉与 preset 宏重合的短文本）
+  const uniqueFloorSnippets = chatFloorPre
+    .map(p => ({ exact: p.content.trim(), snip: snippetOf(p.content) }))
+    .filter(x => x.snip.length >= 8 && !presetExactSet.has(x.exact));
+
+  /* ── 4) 分析每条 finalMessages[i] 的来源归属 ── */
+  interface AnalyzedMsg {
+    idx: number;
+    role: string;
+    content: string;
+    isChatHistory: boolean;
+    matchedNonChat: CollectionMsg[];
+    matchedFloorHits: number;
+  }
+
+  const analyzed: AnalyzedMsg[] = finalMessages.map((fm, idx) => {
+    const fc = fm.content;
+    const fcTrim = fc.trim();
+
+    // 匹配哪些非 chatHistory 条目被包含/对应到了这条 finalMessage
+    const matchedNonChat: CollectionMsg[] = [];
+    for (const p of presetAndMetaPre) {
+      const pt = p.content.trim();
+      if (!pt) continue;
+      if (fcTrim === pt) {
+        matchedNonChat.push(p);
+        continue;
+      }
+      const snip = snippetOf(pt);
+      if (snip.length >= 8 && fc.includes(snip)) {
+        matchedNonChat.push(p);
+      }
+    }
+
+    // 匹配多少条独有的 chatHistory 楼层正文落在了这条 finalMessage 内
+    let matchedFloorHits = 0;
+    for (const u of uniqueFloorSnippets) {
+      if (fcTrim === u.exact || fc.includes(u.snip)) matchedFloorHits += 1;
+    }
+
+    // 判定是否属于 Chat History：
+    //   - 情况 1（压缩插件已合并）：命中了 >= 2 条独有楼层，或者命中楼层且没命中非 chat 预设
+    //   - 情况 2（未压缩，单条楼层）：精确等于某条 chatHistoryPre 且不在 presetExactSet 里
+    const exactInChatHistory = chatHistoryPre.some(c => c.content.trim() === fcTrim);
+    const isInstructionOnly = !!shaped.appendedText && fcTrim === shaped.appendedText;
+    const isChatHistory =
+      !isInstructionOnly &&
+      ((matchedFloorHits >= 2 && matchedNonChat.length === 0) ||
+        (matchedFloorHits >= 1 && matchedNonChat.length === 0) ||
+        (exactInChatHistory && !presetExactSet.has(fcTrim) && !depthByExact.has(fcTrim)));
+
+    return {
+      idx,
+      role: fm.role,
+      content: fc,
+      isChatHistory,
+      matchedNonChat,
+      matchedFloorHits,
+    };
+  });
+
+  /* ── 5) 构建「全部」与「预设」条目（Chat History 统一合为 1 条） ── */
+  const sections: PreviewSection[] = [];
+  const chatHistoryMsgs = analyzed.filter(a => a.isChatHistory);
+  const firstChatHistoryIdx = chatHistoryMsgs.length ? chatHistoryMsgs[0].idx : -1;
+  let chatHistoryInserted = false;
+
+  // 记录哪些世界书/角色卡条目在 finalMessages 里已经作为「独立条目」出现，
+  // 被压缩插件吞进合并块里的条目会额外补一条分类视图专用条目。
+  const standalonePreIds = new Set<string>();
+
+  for (const a of analyzed) {
+    if (a.isChatHistory) {
+      if (!chatHistoryInserted && a.idx === firstChatHistoryIdx) {
+        chatHistoryInserted = true;
+        const mergedContent = chatHistoryMsgs.map(m => m.content).join('\n\n');
+        const wasCompressed = chatHistoryMsgs.length === 1 && chatFloorPre.length > 1;
+        sections.push({
+          kind: 'preset',
+          title: 'Chat History',
+          role: chatHistoryMsgs.length === 1 ? chatHistoryMsgs[0].role : 'mixed',
+          badge: wasCompressed
+            ? `${chatHistoryMsgs[0].role} · 已过插件压缩合并（含 ${chatFloorPre.length} 层）· ${mergedContent.length} 字`
+            : `${chatHistoryMsgs.length} 条消息已合并 · ${mergedContent.length} 字`,
+          content: mergedContent,
+          isRange: false,
+          openByDefault: false,
+          visibleIn: ['all', 'preset'],
+        });
+      }
+      continue;
+    }
+
+    // 末尾总结指令（如果没被压缩进 Chat History 里、单独作为一条发送时）
+    if (shaped.appendedText && a.content.trim() === shaped.appendedText) {
+      sections.push({
+        kind: 'other',
+        title: '总结指令（末尾 user 消息）',
+        role: a.role,
+        badge: `${a.role} · 总结指令`,
+        content: a.content,
+        isRange: false,
+        openByDefault: false,
+        visibleIn: ['all', 'other'],
+      });
+      continue;
+    }
+
+    // 单一匹配：1 对 1 对应某预设 / 世界书 / 角色卡条目
+    if (a.matchedNonChat.length === 1) {
+      const p = a.matchedNonChat[0];
+      standalonePreIds.add(p.identifier);
+      const k = kindOfId(p.identifier);
+      const vis: PreviewSection['visibleIn'] =
+        k === 'worldbook'
+          ? ['all', 'worldbook']
+          : k === 'card'
+            ? ['all', 'card']
+            : k === 'preset'
+              ? ['all', 'preset']
+              : ['all', 'other'];
+      sections.push({
+        kind: k,
+        title: labelOfItem(p),
+        role: a.role,
+        badge: a.role,
+        content: a.content,
+        isRange: false,
+        openByDefault: false,
+        visibleIn: vis,
+      });
+      continue;
+    }
+
+    // 多条目被插件（如「压缩相邻消息」）合并成了一条
+    if (a.matchedNonChat.length > 1) {
+      const names = a.matchedNonChat.map(labelOfItem);
+      const hasWorldbook = a.matchedNonChat.some(p => WORLDBOOK_IDS.has(p.identifier));
+      const hasCard = a.matchedNonChat.some(p => CARD_IDS.has(p.identifier));
+      const summary = names.slice(0, 3).join(' / ') + (names.length > 3 ? ` 等 ${names.length} 项` : '');
+      const hasPreset = a.matchedNonChat.some(p => kindOfId(p.identifier) === 'preset');
+      const vis: PreviewSection['visibleIn'] = ['all'];
+      if (hasPreset || (!hasWorldbook && !hasCard)) vis.push('preset');
+      sections.push({
+        kind: 'preset',
+        title: `合并提示块（${summary}）`,
+        role: a.role,
+        badge: `${a.role} · 插件合并 ${names.length} 项 · ${a.content.length} 字`,
+        content: a.content,
+        isRange: false,
+        openByDefault: false,
+        visibleIn: vis,
+      });
+      continue;
+    }
+
+    // 没匹配到预设的独立条目：检查是否为深度注入，否则归「其他」
+    const inj = depthByExact.get(a.content.trim());
+    if (inj) {
+      sections.push({
+        kind: inj.kind,
+        title: inj.title,
+        role: a.role,
+        badge: `${a.role} · depth=${inj.depth}`,
+        content: a.content,
+        isRange: false,
+        openByDefault: false,
+        visibleIn: inj.kind === 'worldbook' ? ['all', 'worldbook'] : inj.kind === 'card' ? ['all', 'card'] : ['all', 'other'],
+      });
+    } else {
+      sections.push({
+        kind: 'other',
+        title: '插件 / 扩展生成的消息',
+        role: a.role,
+        badge: `${a.role} · ${a.content.length} 字`,
+        content: a.content,
+        isRange: false,
+        openByDefault: false,
+        visibleIn: ['all', 'other'],
+      });
+    }
+  }
+
+  /* ── 6) 分类视图专用条目：把被压缩合并的世界书 / 角色卡补全给各自标签看 ── */
+  for (const p of presetAndMetaPre) {
+    if (standalonePreIds.has(p.identifier)) continue;
+    const k = kindOfId(p.identifier);
+    if (k === 'worldbook') {
+      sections.push({
+        kind: 'worldbook',
+        title: `${labelOfItem(p)}（已合并入上方提示块）`,
+        role: p.role,
+        badge: `${p.role} · ${p.content.length} 字`,
+        content: p.content,
+        isRange: false,
+        openByDefault: false,
+        visibleIn: ['worldbook'],
+      });
+    } else if (k === 'card') {
+      sections.push({
+        kind: 'card',
+        title: `${labelOfItem(p)}（已合并入上方提示块）`,
+        role: p.role,
+        badge: `${p.role} · ${p.content.length} 字`,
+        content: p.content,
+        isRange: false,
+        openByDefault: false,
+        visibleIn: ['card'],
+      });
+    }
+  }
+  // 深度世界书 / 角色卡注入（例如 customDepthWI_3_0 被压进 Chat History 后，世界书标签依然能单看）
+  for (const inj of depthInjections) {
+    if (inj.key.startsWith('customDepthWI')) {
+      sections.push({
+        kind: 'worldbook',
+        title: `世界书深度注入 (depth=${inj.depth})`,
+        role: inj.role,
+        badge: `${inj.role} · depth=${inj.depth} · ${inj.content.length} 字`,
+        content: inj.content,
+        isRange: false,
+        openByDefault: false,
+        visibleIn: ['worldbook'],
+      });
+    } else if (inj.key.startsWith('DEPTH_PROMPT')) {
+      sections.push({
+        kind: 'card',
+        title: `角色卡 / 人设 · 深度注释 (depth=${inj.depth})`,
+        role: inj.role,
+        badge: `${inj.role} · depth=${inj.depth} · ${inj.content.length} 字`,
+        content: inj.content,
+        isRange: false,
+        openByDefault: false,
+        visibleIn: ['card'],
+      });
+    }
+  }
+
+  /* ── 7) 「消息楼层」视图：按楼号逐条拆开（使用队列配对，同文本不撞成 #1） ── */
+  const floorById = new Map<number, VisibleFloorInfo>();
+  const floorQueueByText = new Map<string, VisibleFloorInfo[]>();
+  const pushFloorCandidate = (text: string, f: VisibleFloorInfo) => {
+    const key = text.trim();
+    if (!key) return;
+    let q = floorQueueByText.get(key);
+    if (!q) {
+      q = [];
+      floorQueueByText.set(key, q);
+    }
+    if (!q.includes(f)) q.push(f);
+  };
+  for (const f of plan.allVisibleFloors) {
+    floorById.set(f.id, f);
+    pushFloorCandidate(f.formattedAfterQuotes, f);
+    pushFloorCandidate(f.formatted, f);
+    pushFloorCandidate(f.macroExpanded, f);
+  }
+
+  // 与 chatFloorPre 顺序严格对应的可见楼层表（用于精准按顺序配对，正则改写过的第 0 层也能对上 #0）
+  const visibleFloorsOrdered = plan.allVisibleFloors.slice();
+  const usedFloorIds = new Set<number>();
+
+  chatFloorPre.forEach((cf, idx) => {
+    const txt = cf.content.trim();
+    let matched: VisibleFloorInfo | undefined;
+
+    // 优先按队列取出下一个未占用的同名楼层
+    const q = floorQueueByText.get(txt);
+    if (q) {
+      while (q.length && usedFloorIds.has(q[0].id)) q.shift();
+      if (q.length) matched = q.shift();
+    }
+
+    // 兜底 1：按去掉外层总结标签再查队列（区间首/尾楼层我们套了 <tag> / </tag>）
+    if (!matched) {
+      const openTag = `<${plan.tag}>`;
+      const closeTag = `</${plan.tag}>`;
+      let stripped = txt;
+      if (stripped.startsWith(openTag)) stripped = stripped.slice(openTag.length).trim();
+      if (stripped.endsWith(closeTag)) stripped = stripped.slice(0, -closeTag.length).trim();
+      if (stripped !== txt) {
+        const q2 = floorQueueByText.get(stripped);
+        if (q2) {
+          while (q2.length && usedFloorIds.has(q2[0].id)) q2.shift();
+          if (q2.length) matched = q2.shift();
+        }
+      }
+    }
+
+    // 兜底 2：按顺序位置对应（正则改写过导致文本与渲染态不同，例如第 0 层）
+    if (!matched && idx < visibleFloorsOrdered.length) {
+      const cand = visibleFloorsOrdered[idx];
+      if (cand && !usedFloorIds.has(cand.id)) matched = cand;
+    }
+
+    if (matched) {
+      usedFloorIds.add(matched.id);
+      let badge: string = matched.role;
+      if (matched.isFirstInRange && matched.isLastInRange) badge = `${matched.role} · 外层 <${plan.tag}>…</${plan.tag}>`;
+      else if (matched.isFirstInRange) badge = `${matched.role} · 起点 <${plan.tag}>`;
+      else if (matched.isLastInRange) badge = `${matched.role} · 终点 </${plan.tag}>`;
+      else if (matched.inRange) badge = `${matched.role} · 区间内`;
+
+      sections.push({
+        kind: matched.inRange ? 'range_wrapped' : 'chat_floor',
+        floorId: matched.id,
+        title: `#${matched.id} ${matched.role}${matched.name ? ` (${matched.name})` : ''}${matched.inRange ? ' · 总结区间' : ''}`,
+        role: matched.role,
+        badge,
+        content: cf.content,
+        isRange: matched.inRange,
+        openByDefault: matched.isFirstInRange || matched.isLastInRange,
+        visibleIn: ['floor'],
+      });
+    } else {
+      sections.push({
+        kind: 'chat_floor',
+        title: `消息 #${idx + 1}（${cf.role}）`,
+        role: cf.role,
+        badge: `${cf.role} · ${cf.content.length} 字`,
+        content: cf.content,
+        isRange: false,
+        openByDefault: false,
+        visibleIn: ['floor'],
+      });
+    }
   });
 
   const totalTokens = (() => {
@@ -547,49 +803,13 @@ export async function buildRealPromptSections(
     }
   })();
 
-  // 自校验：条目数（过滤掉空条目后）应当与真实发送的消息数一致，不一致就在这里写明，
-  // 避免「看起来对齐了、其实少了几条」的静默偏差。
-  const diff = sections.length - chat.length;
-  const alignNote =
-    diff === 0
-      ? '条目与实发消息一一对应'
-      : `条目 ${sections.length} 条 / 实发 ${chat.length} 条（差 ${diff}，酒馆内部合并或裁剪导致）`;
-
+  const allCount = sections.filter(s => !s.visibleIn || s.visibleIn.includes('all')).length;
   const noteText =
-    `真实管线模拟（与魔法棒提示词查看器同源：prepareOpenAIMessages dryRun）：` +
-    `共 ${chat.length} 条 API 消息${totalTokens ? ` · 约 ${totalTokens} tokens` : ''} · ` +
-    `世界书由真实引擎激活（前 ${wi.worldInfoBefore?.length || 0} 字 / 后 ${wi.worldInfoAfter?.length || 0} 字 / ` +
-    `深度注入 ${Array.isArray(wi.worldInfoDepth) ? wi.worldInfoDepth.length : 0} 组）· ` +
-    `${alignNote} · 区间楼层带 <${tag}> 标记、末尾为总结指令（与真实总结请求形态一致）。`;
+    `真实请求拦截（100% 对齐魔法棒提示词查看器：真实管线 + STOP 拦截）：` +
+    `最终实发 ${finalMessages.length} 条 API 消息` +
+    (allCount !== finalMessages.length ? `（Chat History 已合并，列表中展示 ${allCount} 项）` : '') +
+    (totalTokens ? ` · 约 ${totalTokens} tokens` : '') +
+    ` · 压缩插件、扩展、正则、世界书后处理已全部生效`;
 
-  return { sections, noteText, messageCount: chat.length, totalTokens };
-}
-
-/* ───────────────────────── 辅助 ───────────────────────── */
-
-function kindOfIdentifier(id: string, promptNameById: Map<string, string>): string {
-  if (id === 'worldInfoBefore' || id === 'worldInfoAfter' || id === 'authorsNote') return 'worldbook';
-  if (
-    id === 'charDescription' ||
-    id === 'charPersonality' ||
-    id === 'scenario' ||
-    id === 'personaDescription' ||
-    id === 'dialogueExamples'
-  ) {
-    return 'card';
-  }
-  if (promptNameById.has(id)) return 'preset';
-  return 'other';
-}
-
-/** 复刻 script.js 的 parseMesExamples（该函数未导出，逻辑逐行对齐，openai 分支） */
-function parseMesExamplesLocal(examplesStr: string): string[] {
-  if (!examplesStr || examplesStr.length === 0 || examplesStr === '<START>') return [];
-  let s = examplesStr;
-  if (!s.startsWith('<START>')) s = '<START>\n' + s.trim();
-  const blockHeading = '<START>\n'; // main_api === 'openai' 恒为该值
-  return s
-    .split(/<START>/gi)
-    .slice(1)
-    .map(block => `${blockHeading}${block.trim()}\n`);
+  return { sections, noteText, messageCount: finalMessages.length, totalTokens };
 }
