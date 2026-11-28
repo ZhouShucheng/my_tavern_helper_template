@@ -327,20 +327,12 @@ type PreviewFilterKey = (typeof PREVIEW_FILTERS)[number]['key'];
 function previewKindOf(kind: string): PreviewFilterKey {
   if (kind === 'preset') return 'preset';
   if (kind === 'worldbook') return 'worldbook';
-  if (kind === 'placeholder') return 'card';
+  if (kind === 'card' || kind === 'placeholder') return 'card';
   if (kind === 'chat_floor' || kind === 'range_wrapped') return 'floor';
   return 'other';
 }
 
-/** 从 title「世界书(书名): 条目」里取书名 */
-function worldbookNameOf(section: any): string {
-  const m = String(section?.title || '').match(/^世界书\((.+?)\)/);
-  return m ? m[1] : '未知世界书';
-}
-
 const previewFilter = ref<PreviewFilterKey>('all');
-const worldbookBook = ref<string>('all');
-const worldbookPickerOpen = ref(false);
 /** 点条目打开的详情（预览页内部的四级视图） */
 const currentPreviewIdx = ref<number | null>(null);
 
@@ -350,53 +342,50 @@ const currentPreviewItem = computed(() => {
   return list[currentPreviewIdx.value] || null;
 });
 
-const worldbookBooks = computed(() => {
-  const map = new Map<string, number>();
-  for (const s of runtime.previewSections || []) {
-    if (s.kind !== 'worldbook') continue;
-    const name = worldbookNameOf(s);
-    map.set(name, (map.get(name) || 0) + 1);
-  }
-  return Array.from(map.entries()).map(([name, count]) => ({ name, count }));
-});
-
 /** 条目列表平铺（不折叠分类），内容只在详情页里看 */
 const previewRows = computed(() => {
   const list = runtime.previewSections || [];
   const rows: Array<{ idx: number; section: any }> = [];
   list.forEach((section, idx) => {
     if (previewFilter.value !== 'all' && previewKindOf(section.kind) !== previewFilter.value) return;
-    if (
-      section.kind === 'worldbook' &&
-      worldbookBook.value !== 'all' &&
-      worldbookNameOf(section) !== worldbookBook.value
-    ) {
-      return;
-    }
     rows.push({ idx, section });
   });
   return rows;
 });
 
 const previewOrderNote = computed(() =>
-  previewFilter.value === 'all'
-    ? '按预设占位符与深度顺序拼装；“上次实发”里能看酒馆真正发往 API 的抓包顺序'
-    : '',
+  previewFilter.value === 'all' ? '条目顺序 = 酒馆真实管线的组装顺序（预设 prompt_order + 深度注入）' : '',
 );
 
 function setPreviewFilter(key: PreviewFilterKey) {
   previewFilter.value = key;
   currentPreviewIdx.value = null;
 }
+/**
+ * 滑动防误触：条目是 <button>，手机上手指滑动列表时浏览器仍可能补发 click，
+ * 导致「本来想滚动却进了详情页」。这里记录按下位置，移动超阈值就吞掉这一次点击。
+ */
+let tapStartX = 0;
+let tapStartY = 0;
+let tapMoved = false;
+
+function onRowPointerDown(e: PointerEvent) {
+  tapStartX = e.clientX;
+  tapStartY = e.clientY;
+  tapMoved = false;
+}
+function onRowPointerMove(e: PointerEvent) {
+  if (tapMoved) return;
+  if (Math.abs(e.clientX - tapStartX) > 8 || Math.abs(e.clientY - tapStartY) > 8) tapMoved = true;
+}
 function openPreviewDetail(idx: number) {
+  if (tapMoved) {
+    tapMoved = false;
+    return;
+  }
   currentPreviewIdx.value = idx;
 }
 function closePreviewDetail() {
-  currentPreviewIdx.value = null;
-}
-function selectBook(name: string) {
-  worldbookBook.value = name;
-  worldbookPickerOpen.value = false;
   currentPreviewIdx.value = null;
 }
 function backToSummary() {
@@ -411,7 +400,6 @@ watch(
   () => runtime.previewSections,
   () => {
     currentPreviewIdx.value = null;
-    worldbookBook.value = 'all';
     previewFilter.value = 'all';
   },
 );
@@ -854,34 +842,6 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <!-- 世界书筛选：默认全部，可选某本已激活的世界书 -->
-        <div class="rfj-preview-toolbar">
-          <span class="rfj-preview-toolbar-label">世界书</span>
-          <button
-            type="button"
-            class="rfj-btn rfj-preview-bookbtn"
-            :aria-expanded="worldbookPickerOpen"
-            @click="worldbookPickerOpen = !worldbookPickerOpen"
-          >
-            {{ worldbookBook === 'all' ? `全部（${worldbookBooks.length} 本）` : worldbookBook }}<span class="rfj-preview-caret">▾</span>
-          </button>
-          <div v-if="worldbookPickerOpen" class="rfj-preview-bookpicker">
-            <button type="button" class="rfj-preview-bookitem" :aria-pressed="worldbookBook === 'all'" @click="selectBook('all')">
-              全部（{{ worldbookBooks.length }} 本）
-            </button>
-            <button
-              v-for="b in worldbookBooks"
-              :key="b.name"
-              type="button"
-              class="rfj-preview-bookitem"
-              :aria-pressed="worldbookBook === b.name"
-              @click="selectBook(b.name)"
-            >
-              {{ b.name }}（{{ b.count }} 条）
-            </button>
-          </div>
-        </div>
-
         <div v-if="previewOrderNote" class="rfj-preview-order-note">{{ previewOrderNote }}</div>
 
         <div class="rfj-preview-body">
@@ -891,6 +851,8 @@ onBeforeUnmount(() => {
             type="button"
             class="rfj-preview-row"
             :class="{ 'is-range': row.section.isRange }"
+            @pointerdown="onRowPointerDown"
+            @pointermove="onRowPointerMove"
             @click="openPreviewDetail(row.idx)"
           >
             <span class="rfj-preview-row-index">{{ row.idx + 1 }}</span>
@@ -898,7 +860,6 @@ onBeforeUnmount(() => {
               <span class="rfj-preview-item-title">{{ row.section.title }}</span>
               <span class="rfj-preview-item-badge">{{ row.section.badge }}</span>
             </span>
-            <span class="rfj-preview-row-open">查看</span>
           </button>
           <div v-if="!previewRows.length" class="rfj-preview-empty">
             {{ runtime.isPreviewLoading ? '拼装中…' : '没有可展示的段落' }}

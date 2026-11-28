@@ -4,6 +4,7 @@ import { useRuntimeStore } from '../stores/runtime';
 import { useSettingsStore } from '../stores/settings';
 import { buildSummaryGenerationPlan } from '../core/summary-tags';
 import { buildFullPromptSections } from '../core/summary-preview';
+import { buildRealPromptSections } from '../core/real-prompt-builder';
 import { runSummaryViaGenerate } from '../core/summary-runner';
 import { getHostWindow, getTavernContentBounds } from '../core/host';
 import { computeChatFloorStats } from '../core/floor';
@@ -79,11 +80,20 @@ async function openPreviewPage() {
   runtime.previewNoteText = '';
   runtime.setActiveTab('summary-preview');
   try {
-    const { sections, noteText } = await buildFullPromptSections(plan, true);
-    runtime.previewSections = sections;
-    runtime.previewNoteText = noteText;
-  } catch (err: any) {
-    runtime.previewNoteText = '预览失败：' + (err?.message || err);
+    // 优先走酒馆真实管线（与魔法棒提示词查看器同源）
+    const real = await buildRealPromptSections(plan);
+    runtime.previewSections = real.sections;
+    runtime.previewNoteText = real.noteText;
+  } catch (realErr: any) {
+    // 真实管线不可用时降级为本地模拟拼装，并注明
+    try {
+      const { sections, noteText } = await buildFullPromptSections(plan, true);
+      runtime.previewSections = sections;
+      runtime.previewNoteText =
+        `⚠️ 真实管线不可用（${realErr?.message || realErr}），以下为本地模拟拼装：` + noteText;
+    } catch (err: any) {
+      runtime.previewNoteText = '预览失败：' + (err?.message || err);
+    }
   } finally {
     runtime.isPreviewLoading = false;
   }

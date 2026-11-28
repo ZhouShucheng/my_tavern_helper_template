@@ -59,11 +59,19 @@ export const useRuntimeStore = defineStore('rain-card-runtime', {
     summaryRange: '',
   }),
   actions: {
-    setPanelOpen(open: boolean) {
-      this.isPanelOpen = open;
-    },
     togglePanel() {
+      // 防重复触发：部分环境（自动化工具、少数手机浏览器）一次操作会派发多次事件，
+      // 直接 toggle 会「开→关」互相抵消，表现为「点了没反应」。
+      // 350ms 足够挡住重复派发，又不影响用户手动快速开合。
+      const now = Date.now();
+      if (now - (this as any)._lastToggleAt < 350) return;
+      (this as any)._lastToggleAt = now;
       this.isPanelOpen = !this.isPanelOpen;
+    },
+    /** 打开面板（幂等，给魔法棒等入口用） */
+    setPanelOpen(open: boolean) {
+      (this as any)._lastToggleAt = Date.now();
+      this.isPanelOpen = open;
     },
     setActiveTab(tab: PageTab) {
       this.activeTab = tab;
