@@ -23,6 +23,7 @@ const rootClasses = computed(() => ({
   'rfj-search-on': runtime.isPanelOpen && runtime.activeTab === 'search',
   'rfj-settings-on': runtime.isPanelOpen && runtime.activeTab === 'settings',
   'rfj-hide-ball': !!settings.data.hideFloatingBall,
+  'rfj-range-active': !!runtime.activeRange,
 }));
 
 /** 根节点就是原版的 #ID 容器：固定在悬浮球位置，尺寸由 --rfj-ball 控制 */

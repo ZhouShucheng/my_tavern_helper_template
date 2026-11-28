@@ -1,9 +1,16 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue';
+import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue';
 import { useRuntimeStore } from '../stores/runtime';
 import { useSettingsStore } from '../stores/settings';
-import { computeChatFloorStats, readAllChatMessagesSafe, stabilizedLocateFloor } from '../core/floor';
+import {
+  applyRangeVisibilityToDom,
+  computeChatFloorStats,
+  computeProtectedFloorSet,
+  readAllChatMessagesSafe,
+  stabilizedLocateFloor,
+} from '../core/floor';
 import { searchChatMessages } from '../core/search';
+import { callTavernApi } from '../core/tavern-api';
 import { getHostWindow } from '../core/host';
 import type { FloorStats, SearchMatchItem } from '../types';
 
@@ -36,31 +43,85 @@ function refreshStats() {
   runtime.maxFloorId = stats.value.latestId >= 0 ? stats.value.latestId : 0;
 }
 
-function parseRange(raw: string): { start: number; end: number } | null {
+type ParsedInput =
+  | { kind: 'empty' }
+  | { kind: 'invalid' }
+  | { kind: 'single'; id: number }
+  | { kind: 'range'; start: number; end: number };
+
+/** 与原版一致：支持 100 / 1-10 / 1~10 / 1～10 / 1到10 / 1至10 */
+function parseJumpOrRange(raw: string): ParsedInput {
   const s = String(raw || '').trim();
-  if (!s) return null;
-  const m = s.match(/^(\d+)\s*[-~—到]\s*(\d+)$/);
-  if (m) {
-    const a = Number(m[1]);
-    const b = Number(m[2]);
-    return { start: Math.min(a, b), end: Math.max(a, b) };
-  }
+  if (!s) return { kind: 'empty' };
   if (/^\d+$/.test(s)) {
-    const n = Number(s);
-    return { start: n, end: n };
+    const id = Number(s);
+    return Number.isSafeInteger(id) ? { kind: 'single', id } : { kind: 'invalid' };
   }
+  const m = s.match(/^(\d+)\s*(?:-|~|～|到|至)\s*(\d+)$/);
+  if (!m) return { kind: 'invalid' };
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return { kind: 'invalid' };
+  return { kind: 'range', start: Math.min(a, b), end: Math.max(a, b) };
+}
+
+/** 取区间（单个数字视为 start=end），总结/显隐共用 */
+function parseRange(raw: string): { start: number; end: number } | null {
+  const p = parseJumpOrRange(raw);
+  if (p.kind === 'range') return { start: p.start, end: p.end };
+  if (p.kind === 'single') return { start: p.id, end: p.id };
   return null;
 }
 
-/** 跳转 */
-function doJump() {
-  const r = parseRange(jumpInput.value);
-  if (!r) {
-    showTip('请输入楼层号或区间，例如 12 或 1-10');
+/** 清除区间过滤（恢复显示全部楼层） */
+function clearRange(showMsg = true) {
+  const had = !!runtime.activeRange;
+  runtime.activeRange = null;
+  applyRangeVisibilityToDom(null);
+  if (showMsg && had) showTip('已恢复显示全部楼层');
+}
+
+/** 只显示 [start,end] 区间，并定位到 focus 楼 */
+async function showRange(start: number, end: number, focus: number) {
+  const last = stats.value.latestId;
+  if (last >= 0 && start > last) {
+    showTip(`当前最高编号为 ${last}，请重新输入`);
     return;
   }
-  stabilizedLocateFloor(r.start, settings.data.defaultOffset ?? -100);
-  showTip(`已跳转到第 ${r.start} 楼`);
+  const clampedStart = Math.max(0, start);
+  const clampedEnd = last >= 0 ? Math.min(end, last) : end;
+  const clampedFocus = Math.min(Math.max(focus, clampedStart), Math.max(clampedStart, clampedEnd));
+
+  runtime.activeRange = { start: clampedStart, end: clampedEnd };
+  applyRangeVisibilityToDom(runtime.activeRange);
+  await nextTick();
+  applyRangeVisibilityToDom(runtime.activeRange);
+  stabilizedLocateFloor(clampedFocus, settings.data.defaultOffset ?? -100);
+  showTip(`已显示 ${clampedStart}-${clampedEnd} 楼，定位在第 ${clampedFocus} 层`);
+}
+
+/**
+ * 跳转：
+ *   单个数字 → 定位到该楼层（并清除区间过滤）
+ *   区间     → 只显示该区间内的楼层，并定位到区间起点
+ */
+async function doJump() {
+  const parsed = parseJumpOrRange(jumpInput.value);
+  if (parsed.kind === 'empty') {
+    showTip('请输入楼层编号或区间，例如 100 或 1-10');
+    return;
+  }
+  if (parsed.kind === 'invalid') {
+    showTip('格式无效，请输入如 100 或 1-10');
+    return;
+  }
+  if (parsed.kind === 'single') {
+    clearRange(false);
+    stabilizedLocateFloor(parsed.id, settings.data.defaultOffset ?? -100);
+    showTip(`已定位到第 ${parsed.id} 楼`);
+    return;
+  }
+  await showRange(parsed.start, parsed.end, parsed.start);
 }
 
 function jumpLatest() {
@@ -69,47 +130,71 @@ function jumpLatest() {
     showTip('当前还没有消息楼层');
     return;
   }
+  clearRange(false);
   const last = Math.max(...msgs.map(m => Number(m.message_id)).filter(n => Number.isSafeInteger(n)));
   stabilizedLocateFloor(last, settings.data.defaultOffset ?? -100);
   refreshStats();
 }
 
-/** 显隐（真实改写楼层的 is_hidden，带保护规则） */
-function setRangeHidden(hidden: boolean) {
-  const r = parseRange(visInput.value);
-  if (!r) {
-    showTip('请输入要显示/隐藏的楼层或区间，例如 12 或 1-10');
+/** 显隐：真实改写楼层的 is_hidden，隐藏时跳过保护楼层 */
+async function setRangeHidden(hidden: boolean) {
+  const parsed = parseJumpOrRange(visInput.value);
+  if (parsed.kind === 'empty') {
+    showTip('请输入要隐藏/显示的楼层或区间，如 5 或 1-10');
     return;
   }
+  if (parsed.kind === 'invalid') {
+    showTip('格式无效，请输入如 5 或 1-10');
+    return;
+  }
+  const start = parsed.kind === 'single' ? parsed.id : parsed.start;
+  const end = parsed.kind === 'single' ? parsed.id : parsed.end;
+
   const msgs = readAllChatMessagesSafe();
-  const ids = msgs
-    .map(m => Number(m.message_id))
-    .filter(n => Number.isSafeInteger(n) && n >= 0 && n >= r.start && n <= r.end);
-  if (!ids.length) {
-    showTip('该区间内没有楼层');
+  if (!msgs.length) {
+    showTip('当前没有可操作的聊天楼层');
     return;
   }
   const maxId = Math.max(...msgs.map(m => Number(m.message_id)).filter(n => Number.isSafeInteger(n)));
-  const keep = new Set<number>();
-  if (hidden) {
-    if (settings.data.keepZero) keep.add(0);
-    if (settings.data.keepLatestN) {
-      for (let i = 0; i < settings.data.latestN; i++) keep.add(maxId - i);
-    }
-  }
-  const payload = ids.filter(id => !keep.has(id)).map(id => ({ message_id: id, is_hidden: hidden }));
-  if (!payload.length) {
-    showTip('这些楼层被「保留第0层 / 保留最新N层」保护住了');
+  if (maxId < 0) {
+    showTip('当前没有可操作的聊天楼层');
     return;
   }
+  if (start > maxId) {
+    showTip(`当前最高楼层为 ${maxId}，请重新输入`);
+    return;
+  }
+  const clampedEnd = Math.min(end, maxId);
+  const existSet = new Set(msgs.map(m => Number(m.message_id)).filter(n => Number.isSafeInteger(n) && n >= 0));
+  const protectedSet = hidden
+    ? computeProtectedFloorSet(msgs, settings.data.keepZero, settings.data.keepLatestN, settings.data.latestN)
+    : new Set<number>();
+
+  const updates: { message_id: number; is_hidden: boolean }[] = [];
+  let skippedProtected = 0;
+  for (let id = start; id <= clampedEnd; id++) {
+    if (!existSet.has(id)) continue;
+    if (hidden && protectedSet.has(id)) {
+      skippedProtected++;
+      continue;
+    }
+    updates.push({ message_id: id, is_hidden: hidden });
+  }
+  if (!updates.length) {
+    showTip(skippedProtected ? '所选楼层受保护（第0层或最新N层），无法隐藏' : '指定范围内没有有效楼层');
+    return;
+  }
+
   try {
-    (globalThis as any).setChatMessages?.(payload, { refresh: 'affected' });
+    await callTavernApi('setChatMessages', updates, { refresh: 'all' });
   } catch (err: any) {
-    showTip('操作失败：' + (err?.message || err));
+    showTip(`操作失败：${err?.message || '无法修改楼层状态'}`);
     return;
   }
   refreshStats();
-  showTip(`${hidden ? '已隐藏' : '已显示'} ${payload.length} 层`);
+  const label = start === clampedEnd ? `第 ${start} 楼` : `${start}-${clampedEnd} 楼（共 ${updates.length} 楼）`;
+  const skipNote = skippedProtected ? `（已跳过 ${skippedProtected} 层受保护楼层）` : '';
+  showTip(`已${hidden ? '隐藏' : '显示'}${label}${skipNote}`);
 }
 
 /* ───────────────── 总结（弹窗在 SummaryModal.vue 里，这里只负责打开） ───────────────── */
@@ -225,10 +310,30 @@ const panelStyle = computed(() => {
   };
 });
 
+/**
+ * 面板关闭后清空三个输入框（与原版 clearFloorInputs 一致）。
+ * 打开时若已有区间过滤，重新应用一次，防止聊天重绘后过滤失效。
+ */
+watch(
+  () => runtime.isPanelOpen,
+  open => {
+    if (open) {
+      if (runtime.activeRange) applyRangeVisibilityToDom(runtime.activeRange);
+      refreshStats();
+      return;
+    }
+    jumpInput.value = '';
+    visInput.value = '';
+    sumRangeInput.value = '';
+    runtime.summaryRange = '';
+  },
+);
+
 onMounted(() => {
   updateViewport();
   getHostWindow().addEventListener('resize', updateViewport);
   refreshStats();
+  if (runtime.activeRange) applyRangeVisibilityToDom(runtime.activeRange);
 });
 
 onBeforeUnmount(() => {
@@ -280,6 +385,14 @@ onBeforeUnmount(() => {
         />
         <button type="button" class="rfj-btn rfj-vis-hide" @click="setRangeHidden(true)">隐藏</button>
         <button type="button" class="rfj-btn rfj-vis-show" @click="setRangeHidden(false)">显示</button>
+      </div>
+
+      <!-- 区间过滤状态条（只在“只看某区间”时出现） -->
+      <div class="rfj-range-bar">
+        <span class="rfj-range-status">
+          {{ runtime.activeRange ? `只看 ${runtime.activeRange.start}-${runtime.activeRange.end} 楼` : '' }}
+        </span>
+        <button type="button" class="rfj-btn rfj-range-clear" @click="clearRange()">恢复全部</button>
       </div>
 
       <div class="rfj-sum-box" aria-label="隐藏保护与总结功能区">

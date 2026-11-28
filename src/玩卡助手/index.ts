@@ -5,7 +5,7 @@ import { createPinia } from 'pinia';
 import App from './App.vue';
 import { useSettingsStore } from './stores/settings';
 import { useRuntimeStore } from './stores/runtime';
-import { updateMaxFloorInfo, readAllChatMessagesSafe } from './core/floor';
+import { updateMaxFloorInfo, readAllChatMessagesSafe, applyRangeVisibilityToDom } from './core/floor';
 import { getHostDocument, getHostWindow, hasHostChat, hostCreate } from './core/host';
 import { installErrorHooks, reportError, showDiagnostic, showToast } from './core/diag';
 
@@ -334,6 +334,20 @@ function main() {
 
   // 5. 监听酒馆聊天事件更新楼层状态
   syncFloorState(runtime);
+  // 区间过滤：聊天重绘/新消息渲染后自动重新应用（与原版 chatObserver 一致）
+  try {
+    const chat = doc.querySelector('#chat');
+    if (chat) {
+      const mo = new MutationObserver(() => {
+        if (runtime.activeRange) {
+          applyRangeVisibilityToDom(runtime.activeRange);
+        }
+      });
+      mo.observe(chat, { childList: true, subtree: true });
+    }
+  } catch {
+    /* ignore */
+  }
   try {
     const es = (win as any).eventSource;
     const evt = (win as any).event_types;

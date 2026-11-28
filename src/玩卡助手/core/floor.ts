@@ -2,6 +2,7 @@ import { HIDDEN_RANGE_ATTR } from '../types';
 import type { FloorStats, RangeBounds, ViewportAnchor } from '../types';
 import { clampNumber, compressRanges } from './utils';
 import { getHostDocument, getHostWindow } from './host';
+import { resolveTavernApi } from './tavern-api';
 
 const locateTimers = new Set<number>();
 let locateToken = 0;
@@ -191,8 +192,8 @@ export function readLastMessageId(): number {
 
 export function computeChatFloorStats(): FloorStats {
   try {
-    const msgs = getChatMessages('0-{{lastMessageId}}');
-    if (!Array.isArray(msgs)) {
+    const msgs = readAllChatMessagesSafe();
+    if (!msgs.length) {
       return { available: false, total: 0, shown: 0, hidden: 0, hiddenRanges: [], shownRanges: [], latestId: -1 };
     }
     const shownIds: number[] = [];
@@ -309,7 +310,18 @@ export function readAllChatMessagesSafe(): ChatMessage[] {
   try {
     const msgs = getChatMessages('0-{{lastMessageId}}');
     if (Array.isArray(msgs)) return msgs;
-  } catch {}
+  } catch {
+    /* 某些酒馆助手版本没有全局 getChatMessages，下面走命名空间兜底 */
+  }
+  try {
+    const fn = resolveTavernApi('getChatMessages');
+    if (fn) {
+      const msgs = fn('0-{{lastMessageId}}');
+      if (Array.isArray(msgs)) return msgs;
+    }
+  } catch {
+    /* ignore */
+  }
   return [];
 }
 

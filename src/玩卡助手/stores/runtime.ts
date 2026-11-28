@@ -11,6 +11,8 @@ export const useRuntimeStore = defineStore('rain-card-runtime', {
     maxFloorId: 0,
     currentVisibleFloor: 0,
     chatTitle: '',
+    /** 区间过滤：只显示 [start,end] 内的楼层（DOM 层面隐藏其余楼层） */
+    activeRange: null as { start: number; end: number } | null,
     
     // 搜索相关
     searchQuery: '',
