@@ -397,13 +397,47 @@ export async function buildFullPromptSections(
 
   for (const p of afterRel) pushPresetPrompt(p);
 
+  // 当前预设若没有包含角色卡/人设占位条目，这里主动补充，避免预览缺少这些内容
+  const hasCardSection = sections.some(s => s.kind === 'placeholder');
+  let supplementedCount = 0;
+  if (!hasCardSection) {
+    const extra: PreviewSection[] = [];
+    const pushExtra = (title: string, badge: string, raw: string) => {
+      const text = applyPromptRegexSafe(expandMacrosSafe(String(raw || '')), 'world_info');
+      if (!text.trim()) return;
+      extra.push({
+        kind: 'placeholder',
+        title,
+        role: 'system',
+        badge: `${badge} · 补充`,
+        content: text,
+        isRange: false,
+        openByDefault: false,
+      });
+    };
+    pushExtra(`角色卡描述 (${charName || 'current'})`, 'char_desc', charDesc);
+    pushExtra('角色性格', 'char_pers', charPers);
+    pushExtra('情景设定', 'scenario', charScen);
+    pushExtra('对话示例', 'examples', charExamples);
+    pushExtra(`玩家人设 (${personaData?.name || 'current'})`, 'persona', personaDesc);
+    if (extra.length) {
+      sections.unshift(...extra);
+      supplementedCount = extra.length;
+    }
+  }
+  const cardNote = hasCardSection
+    ? ''
+    : supplementedCount > 0
+      ? '当前预设未包含角色卡/人设占位条目，相关段落为补充展示（实发顺序可能不同）；'
+      : '';
+
   const squashNote = preset?.settings?.squash_system_messages
     ? '已开启「压缩连续系统消息」，实发时相邻 system 段会被合并；'
     : '';
   const hiddenNote = plan.hiddenInRangeCount
     ? `区间内已忽略 ${plan.hiddenInRangeCount} 层隐藏楼层；`
     : '';
-  const noteText = `原生完整上下文（共 ${totalVisible} 层未隐藏楼层，按「引号→提示词正则→外层标记」顺序预览）：已展开 ${wb.totalBooks} 本世界书（命中 ${wb.activeCount} 条，含深度条目）、角色卡与人设。${hiddenNote}${squashNote}最终实发以「上次实发」抓包为准。`;
+  const noteText = `原生完整上下文（共 ${totalVisible} 层未隐藏楼层，按「引号→提示词正则→外层标记」顺序预览）：已展开 ${wb.totalBooks} 本世界书（命中 ${wb.activeCount} 条，含深度条目）、角色卡与人设。${cardNote}${hiddenNote}${squashNote}最终实发以「上次实发」抓包为准。`;
 
   return { sections, noteText };
 }
