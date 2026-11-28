@@ -314,21 +314,21 @@ function backFromDetail() {
 const detailItem = computed(() => runtime.detailFloor);
 
 /* ───────── 提示词预览（三级页面，尺寸同二级） ───────── */
-const PREVIEW_GROUP_DEFS = [
+const PREVIEW_FILTERS = [
+  { key: 'all', label: '全部' },
   { key: 'preset', label: '预设' },
   { key: 'worldbook', label: '世界书' },
   { key: 'card', label: '角色卡 / 人设' },
   { key: 'floor', label: '消息楼层' },
   { key: 'other', label: '其他' },
 ] as const;
-type PreviewGroupKey = (typeof PREVIEW_GROUP_DEFS)[number]['key'];
-type PreviewRow = { idx: number; section: any };
+type PreviewFilterKey = (typeof PREVIEW_FILTERS)[number]['key'];
 
-function previewGroupOf(section: any): PreviewGroupKey {
-  if (section.kind === 'preset') return 'preset';
-  if (section.kind === 'worldbook') return 'worldbook';
-  if (section.kind === 'placeholder') return 'card';
-  if (section.kind === 'chat_floor' || section.kind === 'range_wrapped') return 'floor';
+function previewKindOf(kind: string): PreviewFilterKey {
+  if (kind === 'preset') return 'preset';
+  if (kind === 'worldbook') return 'worldbook';
+  if (kind === 'placeholder') return 'card';
+  if (kind === 'chat_floor' || kind === 'range_wrapped') return 'floor';
   return 'other';
 }
 
@@ -338,12 +338,18 @@ function worldbookNameOf(section: any): string {
   return m ? m[1] : '未知世界书';
 }
 
+const previewFilter = ref<PreviewFilterKey>('all');
 const worldbookBook = ref<string>('all');
 const worldbookPickerOpen = ref(false);
-const openGroups = ref<Record<string, boolean>>({});
-const openPreviewMap = ref<Record<number, boolean>>({});
+/** 点条目打开的详情（预览页内部的四级视图） */
+const currentPreviewIdx = ref<number | null>(null);
 
-/** 当前被激活的世界书清单（默认全部） */
+const currentPreviewItem = computed(() => {
+  const list = runtime.previewSections || [];
+  if (currentPreviewIdx.value == null) return null;
+  return list[currentPreviewIdx.value] || null;
+});
+
 const worldbookBooks = computed(() => {
   const map = new Map<string, number>();
   for (const s of runtime.previewSections || []) {
@@ -354,48 +360,59 @@ const worldbookBooks = computed(() => {
   return Array.from(map.entries()).map(([name, count]) => ({ name, count }));
 });
 
-/** 先分类（默认全折叠） */
-const previewGroups = computed(() => {
+/** 条目列表平铺（不折叠分类），内容只在详情页里看 */
+const previewRows = computed(() => {
   const list = runtime.previewSections || [];
-  const buckets: Record<string, PreviewRow[]> = {};
+  const rows: Array<{ idx: number; section: any }> = [];
   list.forEach((section, idx) => {
-    const g = previewGroupOf(section);
-    if (g === 'worldbook' && worldbookBook.value !== 'all' && worldbookNameOf(section) !== worldbookBook.value) return;
-    (buckets[g] ||= []).push({ idx, section });
+    if (previewFilter.value !== 'all' && previewKindOf(section.kind) !== previewFilter.value) return;
+    if (
+      section.kind === 'worldbook' &&
+      worldbookBook.value !== 'all' &&
+      worldbookNameOf(section) !== worldbookBook.value
+    ) {
+      return;
+    }
+    rows.push({ idx, section });
   });
-  return PREVIEW_GROUP_DEFS.map(def => ({
-    ...def,
-    items: buckets[def.key] || [],
-    count: (buckets[def.key] || []).length,
-  })).filter(g => g.count > 0);
+  return rows;
 });
 
-function toggleGroup(key: string) {
-  openGroups.value = { ...openGroups.value, [key]: !openGroups.value[key] };
+const previewOrderNote = computed(() =>
+  previewFilter.value === 'all'
+    ? '按预设占位符与深度顺序拼装；“上次实发”里能看酒馆真正发往 API 的抓包顺序'
+    : '',
+);
+
+function setPreviewFilter(key: PreviewFilterKey) {
+  previewFilter.value = key;
+  currentPreviewIdx.value = null;
 }
-function togglePreviewItem(idx: number) {
-  openPreviewMap.value = { ...openPreviewMap.value, [idx]: !openPreviewMap.value[idx] };
+function openPreviewDetail(idx: number) {
+  currentPreviewIdx.value = idx;
 }
-function collapseAll() {
-  openGroups.value = {};
-  openPreviewMap.value = {};
+function closePreviewDetail() {
+  currentPreviewIdx.value = null;
 }
 function selectBook(name: string) {
   worldbookBook.value = name;
   worldbookPickerOpen.value = false;
-  // 选了某本书就直接展开世界书分组
-  openGroups.value = { ...openGroups.value, worldbook: true };
+  currentPreviewIdx.value = null;
 }
 function backToSummary() {
   runtime.setActiveTab('home');
   runtime.isSummaryModalOpen = true;
 }
+function openLastCaptured() {
+  if (!runtime.lastCapturedRequest) return;
+  runtime.isResultModalOpen = true;
+}
 watch(
   () => runtime.previewSections,
   () => {
-    openGroups.value = {};
-    openPreviewMap.value = {};
+    currentPreviewIdx.value = null;
     worldbookBook.value = 'all';
+    previewFilter.value = 'all';
   },
 );
 
@@ -797,77 +814,97 @@ onBeforeUnmount(() => {
 
     <!-- ═══ 提示词预览（三级页面，尺寸同二级） ═══ -->
     <div v-if="runtime.activeTab === 'summary-preview'" class="rfj-preview">
-      <div class="rfj-preview-head">
-        <button type="button" class="rfj-btn rfj-preview-back" @click="backToSummary">返回</button>
-        <span class="rfj-preview-title">预览提示词</span>
-        <button type="button" class="rfj-btn rfj-preview-collapse" @click="collapseAll">全部折叠</button>
-      </div>
-      <div class="rfj-preview-note">{{ runtime.isPreviewLoading ? '正在拼装…' : runtime.previewNoteText }}</div>
+      <!-- 四级视图：条目内容详情 -->
+      <template v-if="currentPreviewItem">
+        <div class="rfj-preview-head">
+          <button type="button" class="rfj-btn rfj-preview-back" @click="closePreviewDetail">返回</button>
+          <span class="rfj-preview-title">{{ currentPreviewItem.title }}</span>
+          <span class="rfj-preview-item-badge">{{ currentPreviewItem.badge }}</span>
+        </div>
+        <div class="rfj-preview-detail-body">{{ currentPreviewItem.content }}</div>
+      </template>
 
-      <!-- 世界书筛选：默认全部，点开可选某本已激活的世界书 -->
-      <div class="rfj-preview-toolbar">
-        <span class="rfj-preview-toolbar-label">世界书</span>
-        <button
-          type="button"
-          class="rfj-btn rfj-preview-bookbtn"
-          :aria-expanded="worldbookPickerOpen"
-          @click="worldbookPickerOpen = !worldbookPickerOpen"
-        >
-          {{ worldbookBook === 'all' ? `全部（${worldbookBooks.length} 本）` : worldbookBook }}<span class="rfj-preview-caret">▾</span>
-        </button>
-        <div v-if="worldbookPickerOpen" class="rfj-preview-bookpicker">
+      <!-- 条目列表 -->
+      <template v-else>
+        <div class="rfj-preview-head">
+          <button type="button" class="rfj-btn rfj-preview-back" @click="backToSummary">返回</button>
+          <span class="rfj-preview-title">预览提示词</span>
           <button
             type="button"
-            class="rfj-preview-bookitem"
-            :aria-pressed="worldbookBook === 'all'"
-            @click="selectBook('all')"
+            class="rfj-btn rfj-preview-lastbtn"
+            :disabled="!runtime.lastCapturedRequest"
+            title="查看上次总结实际发往 API 的抓包内容与顺序"
+            @click="openLastCaptured"
           >
-            全部（{{ worldbookBooks.length }} 本）
-          </button>
-          <button
-            v-for="b in worldbookBooks"
-            :key="b.name"
-            type="button"
-            class="rfj-preview-bookitem"
-            :aria-pressed="worldbookBook === b.name"
-            @click="selectBook(b.name)"
-          >
-            {{ b.name }}（{{ b.count }} 条）
+            上次实发
           </button>
         </div>
-      </div>
+        <div class="rfj-preview-note">{{ runtime.isPreviewLoading ? '正在拼装…' : runtime.previewNoteText }}</div>
 
-      <div class="rfj-preview-body">
-        <div v-for="g in previewGroups" :key="g.key" class="rfj-preview-group">
+        <div class="rfj-preview-filters">
+          <button
+            v-for="f in PREVIEW_FILTERS"
+            :key="f.key"
+            type="button"
+            class="rfj-btn rfj-preview-filter"
+            :aria-pressed="previewFilter === f.key"
+            @click="setPreviewFilter(f.key)"
+          >
+            {{ f.label }}
+          </button>
+        </div>
+
+        <!-- 世界书筛选：默认全部，可选某本已激活的世界书 -->
+        <div class="rfj-preview-toolbar">
+          <span class="rfj-preview-toolbar-label">世界书</span>
           <button
             type="button"
-            class="rfj-preview-group-head"
-            :aria-expanded="!!openGroups[g.key]"
-            @click="toggleGroup(g.key)"
+            class="rfj-btn rfj-preview-bookbtn"
+            :aria-expanded="worldbookPickerOpen"
+            @click="worldbookPickerOpen = !worldbookPickerOpen"
           >
-            <span class="rfj-preview-group-caret">{{ openGroups[g.key] ? '▾' : '▸' }}</span>
-            <span class="rfj-preview-group-name">{{ g.label }}</span>
-            <span class="rfj-preview-group-count">{{ g.count }}</span>
+            {{ worldbookBook === 'all' ? `全部（${worldbookBooks.length} 本）` : worldbookBook }}<span class="rfj-preview-caret">▾</span>
           </button>
-          <div v-if="openGroups[g.key]" class="rfj-preview-group-body">
-            <div
-              v-for="row in g.items"
-              :key="row.idx"
-              class="rfj-preview-item"
-              :class="{ 'is-range': row.section.isRange }"
+          <div v-if="worldbookPickerOpen" class="rfj-preview-bookpicker">
+            <button type="button" class="rfj-preview-bookitem" :aria-pressed="worldbookBook === 'all'" @click="selectBook('all')">
+              全部（{{ worldbookBooks.length }} 本）
+            </button>
+            <button
+              v-for="b in worldbookBooks"
+              :key="b.name"
+              type="button"
+              class="rfj-preview-bookitem"
+              :aria-pressed="worldbookBook === b.name"
+              @click="selectBook(b.name)"
             >
-              <button type="button" class="rfj-preview-item-head" @click="togglePreviewItem(row.idx)">
-                <span class="rfj-preview-item-title">{{ row.section.title }}</span>
-                <span class="rfj-preview-item-badge">{{ row.section.badge }}</span>
-              </button>
-              <div v-if="openPreviewMap[row.idx]" class="rfj-preview-item-body">{{ row.section.content }}</div>
-            </div>
+              {{ b.name }}（{{ b.count }} 条）
+            </button>
           </div>
         </div>
-        <div v-if="!previewGroups.length" class="rfj-preview-empty">
-          {{ runtime.isPreviewLoading ? '拼装中…' : '没有可展示的段落' }}
+
+        <div v-if="previewOrderNote" class="rfj-preview-order-note">{{ previewOrderNote }}</div>
+
+        <div class="rfj-preview-body">
+          <button
+            v-for="row in previewRows"
+            :key="row.idx"
+            type="button"
+            class="rfj-preview-row"
+            :class="{ 'is-range': row.section.isRange }"
+            @click="openPreviewDetail(row.idx)"
+          >
+            <span class="rfj-preview-row-index">{{ row.idx + 1 }}</span>
+            <span class="rfj-preview-row-main">
+              <span class="rfj-preview-item-title">{{ row.section.title }}</span>
+              <span class="rfj-preview-item-badge">{{ row.section.badge }}</span>
+            </span>
+            <span class="rfj-preview-row-open">查看</span>
+          </button>
+          <div v-if="!previewRows.length" class="rfj-preview-empty">
+            {{ runtime.isPreviewLoading ? '拼装中…' : '没有可展示的段落' }}
+          </div>
         </div>
-      </div>
+      </template>
     </div>
 
     <div class="rfj-footer">

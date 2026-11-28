@@ -276,3 +276,13 @@
 .rain-card-assistant-root .rfj-preview-group-count{flex:0 0 auto;font-size:10.5px;color:#7a6a61;background:rgba(255,255,255,.7);border-radius:7px;padding:1px 6px;min-width:18px;text-align:center}
 .rain-card-assistant-root .rfj-preview-group-body{display:flex;flex-direction:column;gap:4px;padding:0 5px 5px}
 .rain-card-assistant-root .rfj-preview-group-body .rfj-preview-item{border-radius:8px}
+
+/* ===== 预览页 v3：条目平铺 + 点条目看详情 ===== */
+.rain-card-assistant-root .rfj-preview-row{display:flex;align-items:center;gap:7px;width:100%;padding:7px 9px;border-radius:9px;border:1px solid rgba(255,255,255,.55);background:rgba(255,255,255,.28);cursor:pointer;text-align:left}
+.rain-card-assistant-root .rfj-preview-row.is-range{border-color:rgba(182,154,137,.65);background:rgba(255,247,238,.62)}
+.rain-card-assistant-root .rfj-preview-row-index{flex:0 0 auto;min-width:20px;font-size:10px;color:#9a8a80;text-align:right}
+.rain-card-assistant-root .rfj-preview-row-main{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:5px;overflow:hidden}
+.rain-card-assistant-root .rfj-preview-row-open{flex:0 0 auto;font-size:10.5px;color:#8a7a70;background:rgba(255,255,255,.7);border-radius:6px;padding:1px 6px}
+.rain-card-assistant-root .rfj-preview-order-note{flex:0 0 auto;font-size:10.5px;color:#8a7a70;line-height:1.4}
+.rain-card-assistant-root .rfj-preview-lastbtn{height:30px;padding:0 10px;flex:0 0 auto}
+.rain-card-assistant-root .rfj-preview-detail-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;font-size:11.5px;line-height:1.7;padding:10px;border-radius:10px;border:1px solid rgba(255,255,255,.6);background:rgba(255,255,255,.3);color:#544842}
