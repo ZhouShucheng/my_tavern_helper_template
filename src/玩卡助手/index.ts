@@ -5,7 +5,7 @@ import { createPinia } from 'pinia';
 import App from './App.vue';
 import { useSettingsStore } from './stores/settings';
 import { useRuntimeStore } from './stores/runtime';
-import { updateMaxFloorInfo, readAllChatMessagesSafe, applyRangeVisibilityToDom } from './core/floor';
+import { updateMaxFloorInfo, readAllChatMessagesSafe, applyRangeVisibilityToDom, isApplyingRange } from './core/floor';
 import { getHostDocument, getHostWindow, hasHostChat, hostCreate } from './core/host';
 import { installErrorHooks, reportError, showDiagnostic, showToast } from './core/diag';
 
@@ -334,17 +334,20 @@ function main() {
 
   // 5. 监听酒馆聊天事件更新楼层状态
   syncFloorState(runtime);
-  // 区间过滤：聊天重绘/新消息渲染后自动重新应用（与原版 chatObserver 一致）
+  // 区间过滤：酒馆重绘/分页加载后自动重新应用（挂在 body 上，聊天容器被重建也不会失效）
   try {
-    const chat = doc.querySelector('#chat');
-    if (chat) {
-      const mo = new MutationObserver(() => {
-        if (runtime.activeRange) {
+    let rafPending = false;
+    const mo = new MutationObserver(() => {
+      if (!runtime.activeRange || isApplyingRange() || rafPending) return;
+      rafPending = true;
+      win.requestAnimationFrame(() => {
+        rafPending = false;
+        if (runtime.activeRange && !isApplyingRange()) {
           applyRangeVisibilityToDom(runtime.activeRange);
         }
       });
-      mo.observe(chat, { childList: true, subtree: true });
-    }
+    });
+    mo.observe(doc.body, { childList: true, subtree: true });
   } catch {
     /* ignore */
   }

@@ -2,10 +2,13 @@ import { HIDDEN_RANGE_ATTR } from '../types';
 import type { FloorStats, RangeBounds, ViewportAnchor } from '../types';
 import { clampNumber, compressRanges } from './utils';
 import { getHostDocument, getHostWindow } from './host';
-import { resolveTavernApi } from './tavern-api';
+import { resolveTavernApi, callTavernApi } from './tavern-api';
 
 const locateTimers = new Set<number>();
 let locateToken = 0;
+/** 自己正在改 display 时置位，避免 MutationObserver 自激 */
+let applyingRange = false;
+const RANGE_DISPLAY_BACKUP = 'data-rfj-range-display';
 
 export function getChatContainer(): HTMLElement | null {
   return getHostDocument().querySelector('#chat');
@@ -219,32 +222,124 @@ export function computeChatFloorStats(): FloorStats {
   }
 }
 
+/**
+ * 区间过滤：
+ *   - 区间内：强制可见（会临时撤掉酒馆给隐藏楼层设的 display:none）
+ *   - 区间外：display:none !important
+ *   - 取消过滤：按备份还原每层的原始 display
+ * 原值统一记在 data-rfj-range-display 上，避免把用户真正隐藏的楼层弄丢。
+ */
 export function applyRangeVisibilityToDom(activeRange: RangeBounds | null): void {
   const chat = getChatContainer();
   if (!chat) return;
-  const allMes = chat.querySelectorAll<HTMLElement>('.mes');
-  if (!activeRange) {
-    allMes.forEach(el => {
-      if (el.hasAttribute(HIDDEN_RANGE_ATTR)) {
+  applyingRange = true;
+  try {
+    const allMes = chat.querySelectorAll<HTMLElement>('.mes');
+    for (const el of allMes) {
+      const backup = el.getAttribute(RANGE_DISPLAY_BACKUP);
+
+      // 取消过滤：还原原始 display
+      if (!activeRange) {
         el.removeAttribute(HIDDEN_RANGE_ATTR);
-        el.style.removeProperty('display');
+        if (backup !== null) {
+          if (backup) el.style.setProperty('display', backup);
+          else el.style.removeProperty('display');
+          el.removeAttribute(RANGE_DISPLAY_BACKUP);
+        }
+        continue;
       }
-    });
-    return;
-  }
-  allMes.forEach(el => {
-    const mid = getMesIdFromElement(el);
-    const inRange = mid !== null && mid >= activeRange.start && mid <= activeRange.end;
-    if (inRange) {
-      if (el.hasAttribute(HIDDEN_RANGE_ATTR)) {
+
+      const mid = getMesIdFromElement(el);
+      const inRange = mid !== null && mid >= activeRange.start && mid <= activeRange.end;
+
+      if (inRange) {
+        // 第一次碰到这一层时记录原始 display
+        if (backup === null) {
+          el.setAttribute(RANGE_DISPLAY_BACKUP, el.style.getPropertyValue('display') || '');
+        }
         el.removeAttribute(HIDDEN_RANGE_ATTR);
-        el.style.removeProperty('display');
+        // 区间内一律可见（隐藏楼层也放开）
+        if (el.style.getPropertyValue('display') === 'none') {
+          el.style.removeProperty('display');
+        }
+      } else {
+        if (backup === null) {
+          el.setAttribute(RANGE_DISPLAY_BACKUP, el.style.getPropertyValue('display') || '');
+        }
+        el.setAttribute(HIDDEN_RANGE_ATTR, '1');
+        el.style.setProperty('display', 'none', 'important');
       }
-    } else {
-      el.setAttribute(HIDDEN_RANGE_ATTR, '1');
-      el.style.setProperty('display', 'none', 'important');
     }
-  });
+  } finally {
+    applyingRange = false;
+  }
+}
+
+/** 自己是否正在改 display（给 MutationObserver 用，避免自激循环） */
+export function isApplyingRange(): boolean {
+  return applyingRange;
+}
+
+/**
+ * 区间过滤 + 反复校准。
+ * 酒馆在加载分页 / 重绘消息时会把 `.mes` 整个替换掉，
+ * 只应用一次很容易被覆盖，所以这里持续校准几百毫秒。
+ */
+export function applyRangeVisibilityWithRetry(activeRange: RangeBounds | null, rounds = 6): void {
+  const win = getHostWindow();
+  applyRangeVisibilityToDom(activeRange);
+  for (let i = 1; i <= rounds; i++) {
+    win.setTimeout(() => applyRangeVisibilityToDom(activeRange), i * 120);
+  }
+}
+
+/**
+ * 确保目标楼层已经渲染在 DOM 里。
+ * 酒馆是分页渲染的，跳远处的楼层时它可能还没加载 —— 用 `/chat-jump` 让酒馆去取。
+ */
+export async function ensureFloorLoaded(floorId: number, timeoutMs = 2500): Promise<HTMLElement | null> {
+  if (!Number.isSafeInteger(floorId) || floorId < 0) return null;
+  const existing = findMessageElement(floorId);
+  if (existing?.isConnected && existing.getBoundingClientRect().height > 0) return existing;
+
+  const slash = resolveTavernApi('triggerSlash');
+  const askTavern = async () => {
+    if (!slash) return;
+    try {
+      await slash(`/chat-jump ${floorId}`);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  await askTavern();
+  await new Promise(r => getHostWindow().setTimeout(r, 60));
+  let found = await waitForFloorInDom(floorId, timeoutMs);
+  if (found?.isConnected) return found;
+
+  // 再兜底一次：有些版本第一次 /chat-jump 只把分页指针挪过去，需要第二次才渲染
+  await askTavern();
+  await new Promise(r => getHostWindow().setTimeout(r, 150));
+  found = await waitForFloorInDom(floorId, timeoutMs);
+  return found?.isConnected ? found : null;
+}
+
+/** 把指定楼层真正设为「显示」（is_hidden=false），返回改动的楼层数 */
+export async function revealFloors(ids: number[]): Promise<number> {
+  if (!ids.length) return 0;
+  const wanted = new Set(ids.filter(n => Number.isSafeInteger(n) && n >= 0));
+  if (!wanted.size) return 0;
+  const msgs = readAllChatMessagesSafe();
+  const updates = msgs
+    .filter(m => m.is_hidden && wanted.has(Number(m.message_id)))
+    .map(m => ({ message_id: Number(m.message_id), is_hidden: false }));
+  if (!updates.length) return 0;
+  try {
+    await callTavernApi('setChatMessages', updates, { refresh: 'all' });
+  } catch {
+    return 0;
+  }
+  return updates.length;
 }
 
 export function captureViewportAnchor(activeRange: RangeBounds | null, rangeLabel: string): ViewportAnchor {
