@@ -319,31 +319,89 @@ function updateViewport() {
   viewport.value = { w: win.innerWidth || 360, h: win.innerHeight || 640 };
 }
 
+const panelEl = ref<HTMLElement | null>();
+/** 首页面板总高度：一级页面统一用它，避免切换时高度跳动 */
+const homePanelHeight = ref(0);
+/** 一级页面：首页 / 搜索 / 设置；其余（未来的二级及更低级页面）铺满酒馆 */
+const PRIMARY_TABS = ['home', 'search', 'settings'] as const;
+const isSecondaryTab = computed(() => !(PRIMARY_TABS as readonly string[]).includes(runtime.activeTab));
+const currentTabLabel = computed(() =>
+  runtime.activeTab === 'search' ? '搜索' : runtime.activeTab === 'settings' ? '设置' : '首页',
+);
+const tabMenuOpen = ref(false);
+
+function switchTab(tab: 'home' | 'search' | 'settings') {
+  tabMenuOpen.value = false;
+  if (tab === 'search') goSearch();
+  else runtime.setActiveTab(tab);
+}
+
+/** 量一下首页面板总高度（只在首页、且面板打开时量） */
+async function measureHomePanel() {
+  if (!runtime.isPanelOpen || runtime.activeTab !== 'home') return;
+  await nextTick();
+  const el = panelEl.value;
+  if (!el) return;
+  const h = Math.round(el.getBoundingClientRect().height);
+  if (h > 120 && Math.abs(h - homePanelHeight.value) > 1) homePanelHeight.value = h;
+}
+
 const panelStyle = computed(() => {
   const win = getHostWindow() as any;
   const vw = viewport.value.w || win.innerWidth || 360;
   const vh = viewport.value.h || win.innerHeight || 640;
   const pw = Math.min(Math.max(settings.data.panelWidth || 278, 200), vw - 16);
   const ball = settings.data.ballSize || 46;
+  // 二级及更低级页面：铺满酒馆（避开顶部菜单 56px）。
+  // 这里必须用像素尺寸：酒馆的 <html> 带 transform 且高度为 0，
+  // 用 fixed + inset(百分比/auto) 会被压成 0 高。
+  if (isSecondaryTab.value) {
+    const top = 56;
+    const pad = 8;
+    return {
+      position: 'fixed',
+      left: `${pad}px`,
+      top: `${top}px`,
+      width: `${Math.max(240, vw - pad * 2)}px`,
+      height: `${Math.max(240, vh - top - pad)}px`,
+      maxHeight: 'none',
+    };
+  }
+
+  let style: Record<string, string>;
 
   if (settings.data.hideFloatingBall) {
-    return { position: 'fixed', left: 'auto', right: '8px', top: '64px', width: `${pw}px`, maxHeight: `calc(100vh - 80px)` };
+    style = { position: 'fixed', left: 'auto', right: '8px', top: '64px', width: `${pw}px`, maxHeight: `calc(100vh - 80px)` };
+  } else {
+    const bx = settings.data.ballPosition.x;
+    const by = settings.data.ballPosition.y;
+    // 球在右半边 → 面板向左展开；否则向右
+    const left = bx + ball / 2 > vw / 2 ? Math.max(8, bx - pw - 8) : Math.min(vw - pw - 8, bx + ball + 8);
+    const top = Math.min(Math.max(8, by - 8), Math.max(8, vh - 160));
+    style = {
+      position: 'fixed',
+      left: `${left}px`,
+      right: 'auto',
+      top: `${top}px`,
+      width: `${pw}px`,
+      maxHeight: `${Math.max(220, vh - top - 8)}px`,
+    };
   }
-  const bx = settings.data.ballPosition.x;
-  const by = settings.data.ballPosition.y;
-  // 球在右半边 → 面板向左展开；否则向右
-  const left =
-    bx + ball / 2 > vw / 2 ? Math.max(8, bx - pw - 8) : Math.min(vw - pw - 8, bx + ball + 8);
-  const top = Math.min(Math.max(8, by - 8), Math.max(8, vh - 160));
-  return {
-    position: 'fixed',
-    left: `${left}px`,
-    right: 'auto',
-    top: `${top}px`,
-    width: `${pw}px`,
-    maxHeight: `${Math.max(220, vh - top - 8)}px`,
-  };
+
+  // 一级页面固定为首页尺寸；二级及更低级页面由 .rfj-subpage 的 CSS 铺满
+  if (!isSecondaryTab.value && runtime.activeTab !== 'home' && homePanelHeight.value > 0) {
+    style.height = `${homePanelHeight.value}px`;
+    style.maxHeight = `${homePanelHeight.value}px`;
+  }
+  return style;
 });
+
+watch(
+  () => [runtime.isPanelOpen, runtime.activeTab, runtime.activeRange, viewport.value.w, viewport.value.h],
+  () => {
+    void measureHomePanel();
+  },
+);
 
 /**
  * 面板关闭后清空三个输入框（与原版 clearFloorInputs 一致）。
@@ -368,6 +426,7 @@ onMounted(() => {
   updateViewport();
   getHostWindow().addEventListener('resize', updateViewport);
   refreshStats();
+  void measureHomePanel();
   if (runtime.activeRange) applyRangeVisibilityToDom(runtime.activeRange);
 });
 
@@ -379,9 +438,16 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="rfj-panel" aria-label="玩卡助手" :style="panelStyle">
-    <!-- ══════════ 首页 ══════════ -->
+  <section
+    ref="panelEl"
+    class="rfj-panel"
+    :class="{ 'rfj-subpage': isSecondaryTab }"
+    aria-label="玩卡助手"
+    :style="panelStyle"
+  >
+    <!-- ══════════ 首页（一级页面） ══════════ -->
     <div class="rfj-main">
+      <!-- 顶部楼层分布统计区：保持不变 -->
       <div class="rfj-stats" aria-label="当前聊天楼层统计">
         <div class="rfj-stats-counts">
           <span class="rfj-stat-total">总楼层: {{ stats.total }}</span>
@@ -395,44 +461,10 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="rfj-row">
-        <input
-          v-model="jumpInput"
-          class="rfj-input rfj-floor-input"
-          type="text"
-          inputmode="text"
-          placeholder="跳转楼层或区间 (1-10)"
-          aria-label="输入跳转楼层或区间"
-          @keyup.enter="doJump"
-        />
-        <button type="button" class="rfj-btn rfj-btn-primary rfj-go" @click="doJump">跳转</button>
-      </div>
-
-      <div class="rfj-vis-row">
-        <input
-          v-model="visInput"
-          class="rfj-input rfj-vis-input"
-          type="text"
-          inputmode="text"
-          placeholder="显隐楼层或区间 (1-10)"
-          aria-label="输入要显示或隐藏的楼层或区间"
-          @keyup.enter="setRangeHidden(true)"
-        />
-        <button type="button" class="rfj-btn rfj-vis-hide" @click="setRangeHidden(true)">隐藏</button>
-        <button type="button" class="rfj-btn rfj-vis-show" @click="setRangeHidden(false)">显示</button>
-      </div>
-
-      <!-- 区间过滤状态条（只在“只看某区间”时出现） -->
-      <div class="rfj-range-bar">
-        <span class="rfj-range-status">
-          {{ runtime.activeRange ? `只看 ${runtime.activeRange.start}-${runtime.activeRange.end} 楼` : '' }}
-        </span>
-        <button type="button" class="rfj-btn rfj-range-clear" @click="clearRange()">恢复全部</button>
-      </div>
-
-      <div class="rfj-sum-box" aria-label="隐藏保护与总结功能区">
+      <!-- 总结区（标题已简化；总结输入+按钮移到「保留第 0 层消息」前面） -->
+      <div class="rfj-sum-box" aria-label="总结功能区">
         <div class="rfj-sum-title">
-          <span>保护与总结区</span>
+          <span>总结区</span>
           <button
             type="button"
             class="rfj-btn rfj-sum-last-btn"
@@ -442,6 +474,19 @@ onBeforeUnmount(() => {
           >
             上次实发
           </button>
+        </div>
+
+        <div class="rfj-sum-exec-row">
+          <input
+            v-model="sumRangeInput"
+            class="rfj-input rfj-sum-range-input"
+            type="text"
+            inputmode="text"
+            placeholder="仅填区间，如 1-10"
+            aria-label="输入要总结的楼层区间"
+            @keyup.enter="openSummaryModal"
+          />
+          <button type="button" class="rfj-btn rfj-btn-primary rfj-sum-open" @click="openSummaryModal">总结</button>
         </div>
 
         <label class="rfj-chk-line">
@@ -495,30 +540,53 @@ onBeforeUnmount(() => {
           <span class="rfj-tag-label">总结区间标记</span>
           <input v-model="tagInput" type="text" class="rfj-input rfj-tag-input" placeholder="默认 floor_summary" aria-label="总结区间标记" />
         </div>
+      </div>
 
-        <div class="rfj-sum-exec-row">
-          <input
-            v-model="sumRangeInput"
-            class="rfj-input rfj-sum-range-input"
-            type="text"
-            inputmode="text"
-            placeholder="仅填区间，如 1-10"
-            aria-label="输入要总结的楼层区间"
-            @keyup.enter="openSummaryModal"
-          />
-          <button type="button" class="rfj-btn rfj-btn-primary rfj-sum-open" @click="openSummaryModal">总结</button>
-        </div>
+      <!-- 区间过滤状态条（只在「只看某区间」时出现） -->
+      <div class="rfj-range-bar">
+        <span class="rfj-range-status">
+          {{ runtime.activeRange ? `只看 ${runtime.activeRange.start}-${runtime.activeRange.end} 楼` : '' }}
+        </span>
+        <button type="button" class="rfj-btn rfj-range-clear" @click="clearRange()">恢复全部</button>
+      </div>
+
+      <!-- 显隐（已与跳转互换位置） -->
+      <div class="rfj-vis-row">
+        <input
+          v-model="visInput"
+          class="rfj-input rfj-vis-input"
+          type="text"
+          inputmode="text"
+          placeholder="显隐楼层或区间 (1-10)"
+          aria-label="输入要显示或隐藏的楼层或区间"
+          @keyup.enter="setRangeHidden(true)"
+        />
+        <button type="button" class="rfj-btn rfj-vis-hide" @click="setRangeHidden(true)">隐藏</button>
+        <button type="button" class="rfj-btn rfj-vis-show" @click="setRangeHidden(false)">显示</button>
+      </div>
+
+      <!-- 跳转（已与显隐互换位置，位于「最新楼层」前面） -->
+      <div class="rfj-row">
+        <input
+          v-model="jumpInput"
+          class="rfj-input rfj-floor-input"
+          type="text"
+          inputmode="text"
+          placeholder="跳转楼层或区间 (1-10)"
+          aria-label="输入跳转楼层或区间"
+          @keyup.enter="doJump"
+        />
+        <button type="button" class="rfj-btn rfj-btn-primary rfj-go" @click="doJump">跳转</button>
       </div>
 
       <div class="rfj-bottom-bar">
         <button type="button" class="rfj-btn rfj-latest" @click="jumpLatest">最新楼层</button>
-        <button type="button" class="rfj-btn rfj-settings-entry" title="设置" @click="runtime.setActiveTab('settings')">设置</button>
       </div>
 
       <div class="rfj-tip" :class="{ 'rfj-tip-visible': !!tip }" role="status" aria-live="polite">{{ tip }}</div>
     </div>
 
-    <!-- ══════════ 搜索页 ══════════ -->
+    <!-- ══════════ 搜索页（一级页面） ══════════ -->
     <div class="rfj-search">
       <div class="rfj-search-top">
         <input
@@ -576,11 +644,11 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- ══════════ 设置页 ══════════ -->
+    <!-- ══════════ 设置页（一级页面） ══════════ -->
     <div class="rfj-settings">
       <div class="rfj-setting-title">
         <span>尺寸与入口设置</span>
-        <button type="button" class="rfj-btn rfj-back" @click="runtime.setActiveTab('home')">返回</button>
+        <button type="button" class="rfj-btn rfj-back" @click="switchTab('home')">返回</button>
       </div>
 
       <label class="rfj-setting-label" style="cursor: pointer">
@@ -598,20 +666,43 @@ onBeforeUnmount(() => {
       <div class="rfj-setting-hint">已收纳至输入框旁「魔法棒 🪄」菜单 · 也可随时开启右侧悬浮球</div>
     </div>
 
-    <!-- ══════════ 底部中间：页面切换 ══════════ -->
-    <div class="rfj-tabbar" role="tablist" aria-label="功能页面切换">
-      <button
-        type="button"
-        class="rfj-tab"
-        role="tab"
-        :aria-pressed="runtime.activeTab === 'home'"
-        @click="runtime.setActiveTab('home')"
-      >
-        首页
-      </button>
-      <button type="button" class="rfj-tab" role="tab" :aria-pressed="runtime.activeTab === 'search'" @click="goSearch">搜索</button>
+    <!-- ══════════ 底部：一级页签（中间，点击弹起选项） + 设置（右下） ══════════ -->
+    <div class="rfj-footer">
+      <div></div>
+      <div class="rfj-footer-center">
+        <div class="rfj-tabbar" role="tablist" aria-label="一级页面切换">
+          <button
+            type="button"
+            class="rfj-tab-current"
+            role="tab"
+            :aria-expanded="tabMenuOpen"
+            @click="tabMenuOpen = !tabMenuOpen"
+          >
+            {{ currentTabLabel }}<span class="rfj-tab-caret">▾</span>
+          </button>
+          <div v-show="tabMenuOpen" class="rfj-tab-menu" role="menu">
+            <button
+              type="button"
+              class="rfj-tab-menu-item"
+              role="menuitem"
+              :aria-pressed="runtime.activeTab === 'home'"
+              @click="switchTab('home')"
+            >
+              首页
+            </button>
+            <button
+              type="button"
+              class="rfj-tab-menu-item"
+              role="menuitem"
+              :aria-pressed="runtime.activeTab === 'search'"
+              @click="switchTab('search')"
+            >
+              搜索
+            </button>
+          </div>
+        </div>
+      </div>
+      <button type="button" class="rfj-btn rfj-settings-fab" title="设置" @click="switchTab('settings')">设置</button>
     </div>
-
-    <!-- 总结弹窗在 SummaryModal.vue（必须放在面板外面，否则会被面板的 backdrop-filter 限制定位） -->
   </section>
 </template>

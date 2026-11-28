@@ -288,6 +288,9 @@ function main() {
 
   // 清理上一次（脚本重载 / 旧版本）留下的挂载点，避免出现两份 UI
   doc.getElementById(APP_ID)?.remove();
+  // 弹窗是 Teleport 到 body 的独立容器，不会随挂载点一起消失，
+  // 不清理的话每次热重载都会多留一份（多份 modal 叠加、状态互相干扰）
+  doc.querySelectorAll('.rfj-modal-host').forEach(el => el.remove());
   // 顺便清理旧版脚本（玩卡助手js版）残留的面板/样式，避免新旧两套界面同时存在
   ['rain-floor-jump-v1', 'rain-floor-jump-v1-style'].forEach(id => doc.getElementById(id)?.remove());
 

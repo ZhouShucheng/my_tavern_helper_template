@@ -6,9 +6,16 @@ import SummaryModal from './components/SummaryModal.vue';
 import ResultModal from './components/ResultModal.vue';
 import { useRuntimeStore } from './stores/runtime';
 import { useSettingsStore } from './stores/settings';
+import { getHostDocument } from './core/host';
 
 const runtime = useRuntimeStore();
 const settings = useSettingsStore();
+/**
+ * Teleport 的目标必须是「宿主文档」的 body。
+ * 脚本运行在酒馆助手的 iframe 沙箱里，Vue 解析 to="body" 时会用 iframe 自己的 document，
+ * 弹窗会被渲染进 iframe（结果就是完全看不到）。这里显式绑定宿主 document.body。
+ */
+const modalHostTarget = getHostDocument().body;
 
 /**
  * 根节点的类名沿用原版脚本的状态类：
@@ -43,7 +50,21 @@ const rootStyle = computed(() => {
   <div class="rain-card-assistant-root" :class="rootClasses" :style="rootStyle">
     <FloatingBall />
     <MainPanel />
-    <SummaryModal />
-    <ResultModal />
   </div>
+
+  <!--
+    弹窗必须脱离面板和 root：
+    1) .rfj-panel 带 backdrop-filter，会把内部 position:fixed 的包含块锁死；
+    2) 酒馆的 <html> 带 transform:matrix(...) 且高度为 0，会让 fixed 的包含块变成 0 高 ——
+       这就是「总结弹窗错位、看不到完整页面」的真正原因（backdrop 只剩 padding 的 24px，
+       modal 的 y 变成 -287 跑到屏幕外）。
+    因此这里 teleport 到 body，并由 .rfj-modal-host 把 backdrop 改成 absolute
+    （body 自身是 position:fixed 且尺寸等于视口，absolute 相对它才是正确的全屏）。
+  -->
+  <Teleport v-if="modalHostTarget" :to="modalHostTarget">
+    <div class="rain-card-assistant-root rfj-modal-host">
+      <SummaryModal />
+      <ResultModal />
+    </div>
+  </Teleport>
 </template>
