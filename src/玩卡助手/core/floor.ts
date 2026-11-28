@@ -2,13 +2,18 @@ import { HIDDEN_RANGE_ATTR } from '../types';
 import type { FloorStats, RangeBounds, ViewportAnchor } from '../types';
 import { clampNumber, compressRanges } from './utils';
 import { getHostDocument, getHostWindow } from './host';
-import { resolveTavernApi, callTavernApi } from './tavern-api';
+import { resolveTavernApi } from './tavern-api';
 
 const locateTimers = new Set<number>();
 let locateToken = 0;
 /** 自己正在改 display 时置位，避免 MutationObserver 自激 */
 let applyingRange = false;
 const RANGE_DISPLAY_BACKUP = 'data-rfj-range-display';
+const PEEK_DISPLAY_BACKUP = 'data-rfj-peek-display';
+
+function hasLayout(el: HTMLElement): boolean {
+  return el.offsetHeight > 0 || el.offsetWidth > 0;
+}
 
 export function getChatContainer(): HTMLElement | null {
   return getHostDocument().querySelector('#chat');
@@ -234,12 +239,24 @@ export function applyRangeVisibilityToDom(activeRange: RangeBounds | null): void
   if (!chat) return;
   applyingRange = true;
   try {
-    const allMes = chat.querySelectorAll<HTMLElement>('.mes');
-    for (const el of allMes) {
-      const backup = el.getAttribute(RANGE_DISPLAY_BACKUP);
+    const allMes = Array.from(chat.querySelectorAll<HTMLElement>('.mes'));
 
-      // 取消过滤：还原原始 display
-      if (!activeRange) {
+    // ① 读一遍布局，避免在写样式的循环里反复触发重排
+    const plans = allMes.map(el => {
+      const backup = el.getAttribute(RANGE_DISPLAY_BACKUP);
+      if (!activeRange) return { el, backup, action: 'restore' as const };
+      const mid = getMesIdFromElement(el);
+      const inRange = mid !== null && mid >= activeRange.start && mid <= activeRange.end;
+      if (inRange) {
+        const needsShow = el.style.getPropertyValue('display') === 'none' || !hasLayout(el);
+        return { el, backup, action: needsShow ? ('show' as const) : ('keep' as const) };
+      }
+      return { el, backup, action: 'hide' as const };
+    });
+
+    // ② 统一写
+    for (const { el, backup, action } of plans) {
+      if (action === 'restore') {
         el.removeAttribute(HIDDEN_RANGE_ATTR);
         if (backup !== null) {
           if (backup) el.style.setProperty('display', backup);
@@ -248,28 +265,68 @@ export function applyRangeVisibilityToDom(activeRange: RangeBounds | null): void
         }
         continue;
       }
-
-      const mid = getMesIdFromElement(el);
-      const inRange = mid !== null && mid >= activeRange.start && mid <= activeRange.end;
-
-      if (inRange) {
-        // 第一次碰到这一层时记录原始 display
+      if (action === 'keep') {
+        el.removeAttribute(HIDDEN_RANGE_ATTR);
+        continue;
+      }
+      if (action === 'show') {
+        // 区间内的隐藏楼层：只在 DOM 层面临时露出来，**不改 is_hidden 数据**
         if (backup === null) {
           el.setAttribute(RANGE_DISPLAY_BACKUP, el.style.getPropertyValue('display') || '');
         }
         el.removeAttribute(HIDDEN_RANGE_ATTR);
-        // 区间内一律可见（隐藏楼层也放开）
-        if (el.style.getPropertyValue('display') === 'none') {
-          el.style.removeProperty('display');
-        }
-      } else {
-        if (backup === null) {
-          el.setAttribute(RANGE_DISPLAY_BACKUP, el.style.getPropertyValue('display') || '');
-        }
-        el.setAttribute(HIDDEN_RANGE_ATTR, '1');
-        el.style.setProperty('display', 'none', 'important');
+        if (el.style.getPropertyValue('display') === 'none') el.style.removeProperty('display');
+        if (!hasLayout(el)) el.style.setProperty('display', 'flex', 'important');
+        if (!hasLayout(el)) el.style.setProperty('display', 'block', 'important');
+        continue;
       }
+      // hide
+      if (backup === null) {
+        el.setAttribute(RANGE_DISPLAY_BACKUP, el.style.getPropertyValue('display') || '');
+      }
+      el.setAttribute(HIDDEN_RANGE_ATTR, '1');
+      el.style.setProperty('display', 'none', 'important');
     }
+  } finally {
+    applyingRange = false;
+  }
+}
+
+/**
+ * 只在 DOM 层面临时“露出”某个隐藏楼层（定位用），不改 is_hidden 数据。
+ * 返回是否成功让它有了布局。
+ */
+export function peekFloorInDom(floorId: number): boolean {
+  const el = findMessageElement(floorId);
+  if (!el) return false;
+  if (hasLayout(el)) return true;
+  applyingRange = true;
+  try {
+    if (!el.hasAttribute(PEEK_DISPLAY_BACKUP)) {
+      el.setAttribute(PEEK_DISPLAY_BACKUP, el.style.getPropertyValue('display') || '');
+    }
+    if (el.style.getPropertyValue('display') === 'none') el.style.removeProperty('display');
+    if (!hasLayout(el)) el.style.setProperty('display', 'flex', 'important');
+    if (!hasLayout(el)) el.style.setProperty('display', 'block', 'important');
+  } finally {
+    applyingRange = false;
+  }
+  return hasLayout(el);
+}
+
+/** 还原所有被 peek 过的楼层（数据从未改动，只是把 display 还原） */
+export function clearPeekedFloors(): void {
+  const chat = getChatContainer();
+  if (!chat) return;
+  applyingRange = true;
+  try {
+    chat.querySelectorAll<HTMLElement>('.mes').forEach(el => {
+      const backup = el.getAttribute(PEEK_DISPLAY_BACKUP);
+      if (backup === null) return;
+      if (backup) el.style.setProperty('display', backup);
+      else el.style.removeProperty('display');
+      el.removeAttribute(PEEK_DISPLAY_BACKUP);
+    });
   } finally {
     applyingRange = false;
   }
@@ -322,24 +379,6 @@ export async function ensureFloorLoaded(floorId: number, timeoutMs = 2500): Prom
   await new Promise(r => getHostWindow().setTimeout(r, 150));
   found = await waitForFloorInDom(floorId, timeoutMs);
   return found?.isConnected ? found : null;
-}
-
-/** 把指定楼层真正设为「显示」（is_hidden=false），返回改动的楼层数 */
-export async function revealFloors(ids: number[]): Promise<number> {
-  if (!ids.length) return 0;
-  const wanted = new Set(ids.filter(n => Number.isSafeInteger(n) && n >= 0));
-  if (!wanted.size) return 0;
-  const msgs = readAllChatMessagesSafe();
-  const updates = msgs
-    .filter(m => m.is_hidden && wanted.has(Number(m.message_id)))
-    .map(m => ({ message_id: Number(m.message_id), is_hidden: false }));
-  if (!updates.length) return 0;
-  try {
-    await callTavernApi('setChatMessages', updates, { refresh: 'all' });
-  } catch {
-    return 0;
-  }
-  return updates.length;
 }
 
 export function captureViewportAnchor(activeRange: RangeBounds | null, rangeLabel: string): ViewportAnchor {

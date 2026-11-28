@@ -5,13 +5,13 @@ import { useSettingsStore } from '../stores/settings';
 import {
   applyRangeVisibilityToDom,
   applyRangeVisibilityWithRetry,
+  clearPeekedFloors,
   computeChatFloorStats,
   computeProtectedFloorSet,
   ensureFloorLoaded,
+  peekFloorInDom,
   readAllChatMessagesSafe,
-  revealFloors,
   stabilizedLocateFloor,
-  waitForChatDomSettled,
 } from '../core/floor';
 import { searchChatMessages } from '../core/search';
 import { callTavernApi } from '../core/tavern-api';
@@ -77,11 +77,12 @@ function parseRange(raw: string): { start: number; end: number } | null {
   return null;
 }
 
-/** 清除区间过滤（恢复显示全部楼层） */
+/** 清除区间过滤（恢复显示全部楼层），并还原被临时露出来的隐藏楼层 */
 function clearRange(showMsg = true) {
   const had = !!runtime.activeRange;
   runtime.activeRange = null;
   applyRangeVisibilityToDom(null);
+  clearPeekedFloors();
   if (showMsg && had) showTip('已恢复显示全部楼层');
 }
 
@@ -107,24 +108,16 @@ async function showRange(start: number, end: number, focus: number) {
     return;
   }
 
-  // 2) 区间内的隐藏楼层直接显示出来，否则区间里会出现"空洞"
-  const ids: number[] = [];
-  for (let i = clampedStart; i <= clampedEnd; i++) ids.push(i);
-  const revealed = await revealFloors(ids);
-  if (revealed) await waitForChatDomSettled(clampedFocus, 1500);
-
-  // 3) 应用区间过滤（带重试，防止酒馆重绘把 display 覆盖回去）
+  // 2) 区间内的隐藏楼层：只在 DOM 层面临时露出来（不改 is_hidden 数据）
+  clearPeekedFloors();
   runtime.activeRange = { start: clampedStart, end: clampedEnd };
   applyRangeVisibilityWithRetry(runtime.activeRange);
   await nextTick();
   await new Promise(r => getHostWindow().setTimeout(r, 60));
 
-  // 4) 定位到区间起点
+  // 3) 定位到区间起点
   stabilizedLocateFloor(clampedFocus, settings.data.defaultOffset ?? -100);
-  showTip(
-    `已只看 ${clampedStart}-${clampedEnd} 楼，定位在第 ${clampedFocus} 层` +
-      (revealed ? `（${revealed} 层隐藏楼层已显示）` : ''),
-  );
+  showTip(`已只看 ${clampedStart}-${clampedEnd} 楼，定位在第 ${clampedFocus} 层`);
 }
 
 /**
@@ -151,11 +144,16 @@ async function doJump() {
       showTip(`第 ${id} 楼还没被酒馆加载出来，已请求加载，请再点一次`);
       return;
     }
-    // 隐藏的楼层也能跳：先把它真正设为显示，否则它没有高度、滚不过去
-    const revealed = await revealFloors([id]);
-    if (revealed) await waitForChatDomSettled(id, 1200);
+    // 隐藏楼层也可以跳：只在 DOM 层面临时露出来，**不改 is_hidden 数据**
+    clearPeekedFloors();
+    peekFloorInDom(id);
+    await new Promise(r => getHostWindow().setTimeout(r, 30));
     stabilizedLocateFloor(id, settings.data.defaultOffset ?? -100);
-    showTip(`已定位到第 ${id} 楼` + (revealed ? '（原为隐藏，已自动显示）' : ''));
+    // 酒馆偶尔会在定位后再刷一次节点，补两次 peek 保证它还露在外面
+    const win = getHostWindow();
+    [180, 520].forEach(ms => win.setTimeout(() => peekFloorInDom(id), ms));
+    const isHidden = readAllChatMessagesSafe().some(m => Number(m.message_id) === id && m.is_hidden);
+    showTip(`已定位到第 ${id} 楼` + (isHidden ? '（该楼层是隐藏状态，已在屏幕上临时显示）' : ''));
     return;
   }
   await showRange(parsed.start, parsed.end, parsed.start);
