@@ -8,6 +8,7 @@ import { useRuntimeStore } from './stores/runtime';
 import { updateMaxFloorInfo, readAllChatMessagesSafe, applyRangeVisibilityToDom, isApplyingRange } from './core/floor';
 import { getHostDocument, getHostWindow, hasHostChat, hostCreate } from './core/host';
 import { installErrorHooks, reportError, showDiagnostic, showToast } from './core/diag';
+import { installMissingTavernApis } from './core/tavern-api';
 
 let vueApp: any = null;
 let mountEl: HTMLElement | null = null;
@@ -277,12 +278,23 @@ function selfCheck(settings: ReturnType<typeof useSettingsStore>) {
 
 function main() {
   if (mountEl) return;
-
   // 若宿主聊天页面尚未就绪，稍后重试
   if (!hasHostChat()) {
     console.warn('[玩卡助手] 宿主酒馆聊天页面尚未就绪，300ms 后重试挂载');
     setTimeout(main, 300);
     return;
+  }
+
+  // 0-a. 最早期补齐酒馆助手 API 全局。
+  // 用 import() URL 方式加载时，脚本可能运行在宿主主窗口而非沙箱 iframe，
+  // 此时 getChatMessages / slash 等全局并不存在，裸调用会抛 "xxx is not defined"。
+  try {
+    const installed = installMissingTavernApis();
+    if (installed.length) {
+      console.info(`[玩卡助手] 已补齐酒馆助手 API：${installed.join(', ')}`);
+    }
+  } catch (err) {
+    console.warn('[玩卡助手] 补齐酒馆助手 API 失败:', err);
   }
 
   const doc = getHostDocument();

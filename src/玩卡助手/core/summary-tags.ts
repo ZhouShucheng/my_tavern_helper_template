@@ -7,6 +7,7 @@ import type {
 } from '../types';
 import { escapeRegExpStr, normLF } from './utils';
 import { getHostWindow } from './host';
+import { resolveTavernApi } from './tavern-api';
 
 export interface OuterWrapperInfo {
   tagName: string;
@@ -248,7 +249,7 @@ export function buildSummaryGenerationPlan(
   tag: string,
   promptText: string,
 ): SummaryGenerationPlan {
-  const msgs = getChatMessages('0-{{lastMessageId}}');
+  const msgs = readAllChatMessagesSafe();
   if (!Array.isArray(msgs) || !msgs.length) {
     throw new Error('无法读取聊天楼层数据');
   }
@@ -1068,6 +1069,15 @@ export function readAllChatMessagesSafe(): ChatMessage[] {
   try {
     const msgs = getChatMessages('0-{{lastMessageId}}');
     if (Array.isArray(msgs)) return msgs as ChatMessage[];
+  } catch {
+    /* 某些酒馆助手版本没有全局 getChatMessages，下面走命名空间兜底 */
+  }
+  try {
+    const fn = resolveTavernApi('getChatMessages');
+    if (fn) {
+      const msgs = fn('0-{{lastMessageId}}');
+      if (Array.isArray(msgs)) return msgs as ChatMessage[];
+    }
   } catch {
     /* ignore */
   }

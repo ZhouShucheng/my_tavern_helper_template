@@ -106,6 +106,28 @@ async function loadHostModules(): Promise<Record<string, any>> {
 
 /* ───────────────────────── 总结形态临时注入与还原 ───────────────────────── */
 
+/**
+ * 把区间标签挂到「区间楼层」的外侧。
+ *
+ * ## 实现方式
+ *
+ * 标签由**独立的 assistant 消息**承载，紧贴区间楼层的边界插入：
+ *
+ *   … / <楼层 first-1> / `<tag>` / <楼层 first> … <楼层 last> / `</tag>` / <楼层 last+1> / …
+ *
+ * ## 为什么把标签写进楼层 mes 不行（实测）
+ *
+ * 「压缩相邻消息」在 `squash_into_one` 模式下会按 role 重新分组：所有 assistant 楼层
+ * 被合进 `<observed_piece class="剧情">`，user 楼层被降级成 `<observed_piece class="下段剧情指令">`
+ * 子块。实测把 `<tag>` 写到楼层 mes 开头时：
+ *   - 首层是 assistant → 标签保留；
+ *   - 首层是 user     → 开标签被**整个吞掉**（实发文本里 openAt=-1，只剩闭标签被
+ *     埋进第一个块内部 offset 5063）。
+ *
+ * 独立 assistant 消息不参与 user→下段剧情指令 的折叠，实测开闭标签都能原样留在
+ * 最终发往 API 的 Chat History 里，位置正好落在区间楼层的两侧（openAt=3057 恰在
+ * 楼层 5 之后、楼层 6 之前）。这也正是用户要求的「在区间楼层聊天外面加标签」。
+ */
 function applySummaryShape(
   ctx: any,
   plan: SummaryGenerationPlan,
@@ -116,8 +138,10 @@ function applySummaryShape(
 
   const snapshot = chat.map(item => ({ item, mes: item?.mes }));
   const originLen = chat.length;
+  /** 记录本次实际插入的临时消息对象，restore 时按对象精确移除 */
+  const injected: any[] = [];
 
-  /** 先剥掉楼层里已有的同名区间标签，保证包裹幂等（避免出现 2 对标签） */
+  /** 剥掉楼层里可能残留的同名区间标签，保证幂等（避免叠出 2 对标签） */
   const stripExistingTag = (text: string): string => {
     let s = text;
     const leadTrim = s.replace(/^\s+/, '');
@@ -127,35 +151,83 @@ function applySummaryShape(
     return s;
   };
 
-  for (const f of plan.allVisibleFloors) {
-    if (!f.inRange) continue;
-    const item = chat[f.id];
-    if (!item) continue;
-    const body = stripExistingTag(String(item.mes ?? ''));
-    if (f.isFirstInRange && f.isLastInRange) item.mes = `${openTag}\n${body}\n${closeTag}`;
-    else if (f.isFirstInRange) item.mes = `${openTag}\n${body}`;
-    else if (f.isLastInRange) item.mes = `${body}\n${closeTag}`;
+  // 历史遗留：早前版本会把标签写进楼层 mes，读到就清掉，免得出现嵌套标签
+  if (plan.tag) {
+    for (const item of chat) {
+      const cur = String(item?.mes ?? '');
+      const next = stripExistingTag(cur);
+      if (next !== cur) item.mes = next;
+    }
+  }
+
+  const mkTagMessage = (text: string) => ({
+    name: String(ctx.name2 || 'system'),
+    is_user: false,
+    is_system: false,
+    send_date: Date.now(),
+    mes: text,
+    extra: {},
+  });
+
+  if (plan.tag && plan.firstRangeFloor && plan.lastRangeFloor) {
+    const firstId = Number(plan.firstRangeFloor.id);
+    const lastId = Number(plan.lastRangeFloor.id);
+    if (Number.isSafeInteger(firstId) && Number.isSafeInteger(lastId) && firstId <= lastId) {
+      // 从后往前插，先插的不受后插的下标偏移影响
+      const closeMsg = mkTagMessage(closeTag);
+      chat.splice(lastId + 1, 0, closeMsg);
+      injected.push(closeMsg);
+      const openMsg = mkTagMessage(openTag);
+      chat.splice(firstId, 0, openMsg);
+      injected.push(openMsg);
+    }
   }
 
   const appendedText = String(plan.promptText ?? '').trim();
   if (appendedText) {
-    chat.push({
+    const appendedMsg = {
       name: ctx.name1,
       is_user: true,
       is_system: false,
       send_date: Date.now(),
       mes: appendedText,
       extra: {},
-    });
+    };
+    chat.push(appendedMsg);
+    injected.push(appendedMsg);
   }
-
   return {
     appendedText,
     restore: () => {
+      /*
+       * 还原策略（关键修复）：
+       *
+       * 早前版本用 `chat.length = originLen` 直接截断，这在「标签插在数组中间」时是错的：
+       * 插 2 个标签后长度 +2，截断到 originLen 只会砍掉**末尾的真实楼层**，
+       * 而插在中间的标签对象却原样留在 chat 里 —— 结果是聊天记录被永久污染
+       * （实测表现为 #0 变成 `<floor_summary>`、末尾楼层丢失）。
+       *
+       * 正确做法：按「对象身份」删除注入的临时消息，其余元素保持原样，
+       * 同时对被改写过 mes 的原楼层逐一回填，最后再兜底一次长度校正。
+       */
       for (const s of snapshot) {
         if (s.item) s.item.mes = s.mes;
       }
-      chat.length = originLen;
+      for (const msg of injected) {
+        const at = chat.indexOf(msg);
+        if (at >= 0) chat.splice(at, 1);
+      }
+      /*
+       * 不做 `chat.length = originLen` 之类的暴力截断。
+       * 若精确删除后长度仍与 originLen 不符，说明有外部因素（其他脚本同时改了 chat），
+       * 此时宁可留下多出的对象，也绝不能砍掉真实楼层 —— 丢楼层是不可接受的数据损坏。
+       * 只在开发期给出告警，便于早期发现异常。
+       */
+      if (chat.length !== originLen) {
+        console.warn(
+          `[玩卡助手] 总结标签还原后楼层数异常：期望 ${originLen}，实际 ${chat.length}（未做截断，避免丢失真实楼层）`,
+        );
+      }
     },
   };
 }
@@ -189,6 +261,17 @@ interface InterceptSnapshot {
   activatedWI: ActivatedWIEntry[];
   /** 真实楼层消息（经过正则与思维链处理的独立楼层） */
   chatFloorItems: Array<{ role: string; content: string }>;
+  /**
+   * 「压缩前」chatHistory 集合的原始逐条内容（**不过滤任何占位符**）。
+   *
+   * 实测（PROMPT_READY 阶段）它是逐条对应的：楼层 0 → 1 条、user 楼层 → 1 条、
+   * 压缩插件的「【【压缩相邻消息-Dx】】」/「<OL>」注入也在其中。区间标签以独立
+   * assistant 消息的形式出现在首/末楼层外侧，位置精确可辨。
+   *
+   * 压缩之后再想还原楼层边界是不可能的（实测同一句正文会散落在多个块里，
+   * 且相邻楼层的正文互相穿插），所以消息楼层视图只能以这份数据为准。
+   */
+  chatHistoryPre: Array<{ role: string; content: string }>;
 }
 
 function flattenContent(raw: any): string {
@@ -219,6 +302,7 @@ async function captureAllViaGenerate(ctx: any, openai: any): Promise<InterceptSn
   let activatedWI: ActivatedWIEntry[] = [];
   let preCollections: PreCollectionData[] = [];
   let chatFloorItems: Array<{ role: string; content: string }> = [];
+  let chatHistoryPre: Array<{ role: string; content: string }> = [];
   let finalMessages: Array<{ role: string; content: string }> = [];
 
   const onWI = (entries: any[]) => {
@@ -257,18 +341,19 @@ async function captureAllViaGenerate(ctx: any, openai: any): Promise<InterceptSn
         });
 
         if (id === 'chatHistory') {
-          // 提取真实楼层：排除压缩插件标记与深度注入
-          chatFloorItems = msgs
-            .map(m => ({
-              role: String(m?.role || 'user'),
-              content: flattenContent(m?.content),
-            }))
-            .filter(m => {
-              const t = m.content.trim();
-              if (t.startsWith('【【压缩相邻消息')) return false;
-              if (t.startsWith('<OL>')) return false;
-              return t.length > 0;
-            });
+          // 逐条保留压缩前的原始集合（含插件占位符、深度注入），不做任何过滤：
+          // 「消息楼层」视图要按这份逐条数据展开，才能与真实楼层一一对应。
+          chatHistoryPre = msgs.map(m => ({
+            role: String(m?.role || 'user'),
+            content: flattenContent(m?.content),
+          }));
+          // chatFloorItems 是旧接口（Chat History 兜底拼接用），保持过滤后的产物
+          chatFloorItems = chatHistoryPre.filter(m => {
+            const t = m.content.trim();
+            if (t.startsWith('【【压缩相邻消息')) return false;
+            if (t.startsWith('<OL>')) return false;
+            return t.length > 0;
+          });
         }
       }
       preCollections = list;
@@ -292,6 +377,29 @@ async function captureAllViaGenerate(ctx: any, openai: any): Promise<InterceptSn
     }
   };
 
+  /* 保底再抓一次「压缩前」的 chatHistory 集合（PROMPT_READY 可能早于插件跑完）。 */
+  const capturePreChatHistory = () => {
+    try {
+      const cols: any[] = openai.promptManager?.messages?.getCollection?.() || [];
+      const col = cols.find((c: any) => String(c.identifier || '') === 'chatHistory');
+      if (!col) return;
+      const msgs: any[] = col.getCollection?.() || [];
+      const list = msgs
+        .map((m: any) => ({ role: String(m?.role || 'user'), content: flattenContent(m?.content) }))
+        .filter((m: { content: string }) => m.content.trim().length > 0);
+      if (!list.length) return;
+      chatHistoryPre = list;
+      chatFloorItems = list.filter(m => {
+        const t = m.content.trim();
+        if (t.startsWith('【【压缩相邻消息')) return false;
+        if (t.startsWith('<OL>')) return false;
+        return true;
+      });
+    } catch {
+      /* ignore */
+    }
+  };
+
   eventSource.on(eventTypes.WORLD_INFO_ACTIVATED, onWI);
   eventSource.on(eventTypes.CHAT_COMPLETION_PROMPT_READY, onPromptReady);
   eventSource.on(eventTypes.CHAT_COMPLETION_SETTINGS_READY, onSettingsReady);
@@ -304,28 +412,28 @@ async function captureAllViaGenerate(ctx: any, openai: any): Promise<InterceptSn
       if (name !== 'AbortError' && !finalMessages.length) throw err;
     }
   } finally {
+    capturePreChatHistory();
     eventSource.removeListener(eventTypes.WORLD_INFO_ACTIVATED, onWI);
     eventSource.removeListener(eventTypes.CHAT_COMPLETION_PROMPT_READY, onPromptReady);
     eventSource.removeListener(eventTypes.CHAT_COMPLETION_SETTINGS_READY, onSettingsReady);
   }
 
-  return { finalMessages, preCollections, activatedWI, chatFloorItems };
+  return { finalMessages, preCollections, activatedWI, chatFloorItems, chatHistoryPre };
 }
 
-/* ─────────────── Chat History 实发文本（与「提示词查看器」同源） ─────────────── */
+
+/* ─────────────── Chat History 逐条视图（与「提示词查看器」同源） ─────────────── */
 
 /**
  * 挑出 Chat History 的**真实发送文本**。
  *
- * 关键差异（实测）：
- *  - `promptManager` 的 `chatHistory` 集合在 `CHAT_COMPLETION_PROMPT_READY` 时仍是
- *    **压缩前**的逐层原文（18 层聊天会变成 21 条，含 8 条重复的 user 短消息）；
+ * 实测：
+ *  - `promptManager` 的 `chatHistory` 集合在 `CHAT_COMPLETION_PROMPT_READY` 阶段是
+ *    **压缩前**的逐条数据（17 层聊天 → 21 条，多出的是压缩插件的占位符与重复 user 楼层）；
  *  - 真正发往 API 的 Chat History 只有 **1 条** `role=assistant` 的
- *    `<observed_piece class="剧情">` 合并块，user 楼层被折叠成
- *    `<observed_piece class="下段剧情指令">` 子块。
+ *    `<observed_piece class="剧情">` 合并块。
  *
- * 酒馆「提示词查看器」展示的是**实发**内容，所以这里也优先取实发合并块，
- * 否则 Chat History 条目会多出大量重复 user 楼层，与查看器对不上。
+ * 「提示词查看器」展示的是后者（实发消息数组），所以这里也优先取实发合并块。
  */
 export function pickSentChatHistoryText(
   finalMessages: Array<{ role: string; content: string }>,
@@ -342,480 +450,162 @@ export function pickSentChatHistoryText(
   return { text: finalMessages.map(m => m.content).join('\n\n'), fromSent: false };
 }
 
-/**
- * 把区间标签补回「实发 Chat History 文本」，并且**落在 `<observed_piece>` 块外侧**。
- *
- * 压缩插件会把多层合并进同一条 `<observed_piece>` 消息，写在各楼层正文里的标签
- * 会被吞掉或错位（实测起点层的 `<tag>` 会整个消失，只剩终点的 `</tag>`）。
- * 重新贴回时必须注意容器层级：
- *
- *   错误（贴在块内，且开闭分属两块 → XML 非法）：
- *     <observed_piece class="剧情"><floor_summary><content>…</content></observed_piece>
- *     <observed_piece class="下段剧情指令">…</floor_summary></observed_piece>
- *
- *   正确（只包住**区间楼层**对应的那段块链，标签自成一层）：
- *     <observed_piece class="剧情">…</observed_piece>   ← 区间外的块，不带标签
- *     <floor_summary>
- *     <observed_piece class="剧情">…</observed_piece>   ← 区间块
- *     <observed_piece class="下段剧情指令">…</observed_piece>
- *     </floor_summary>
- *     <observed_piece class="剧情">…</observed_piece>   ← 区间外的块，不带标签
- *
- * 注意：标签绝不能包住整条 Chat History —— 那等于「总结全部历史」，
- * 与用户填写的区间无关。只有区间楼层所映射的那几个块才该被包住。
- *
- * 定位策略：主判定按「块归属楼层」找出区间块（见下方 claimed 逻辑），
- * 标签边界取首/末区间块的块边界；只有当区间块一个都认不出来时才兜底，
- * 退回用楼层候选串找正文偏移并扩张到所在块边界。
- */
-export function replantRangeTagsInSentText(
-  text: string,
-  plan: SummaryGenerationPlan,
-): string {
-  const tag = String(plan?.tag || '').trim();
-  if (!tag) return String(text ?? '');
-  const openTag = `<${tag}>`;
-  const closeTag = `</${tag}>`;
+/* ─────────────── 消息楼层：按「压缩前逐条集合」逐层展开 ─────────────── */
 
-  let clean = String(text ?? '').replace(/\r\n/g, '\n');
-  if (clean.includes(openTag) || clean.includes(closeTag)) {
-    clean = clean.split(openTag).join('').split(closeTag).join('');
-  }
-
-  /** 用楼层候选串在实发文本里定位该层的正文区间 */
-  const locate = (floor: VisibleFloorInfo | undefined, fromStart: boolean) => {
-    if (!floor) return null;
-    const pool = [...new Set([...floor.candidates.baseTrimmed, ...floor.candidates.trimmedList])]
-      .map(c => String(c || '').trim())
-      .filter(c => c.length >= 12)
-      .sort((a, b) => b.length - a.length);
-
-    // 1) 整层原文直接命中（未压缩/未改写时最准确）
-    for (const c of pool) {
-      const at = fromStart ? clean.indexOf(c) : clean.lastIndexOf(c);
-      if (at !== -1) return { start: at, end: at + c.length };
-    }
-
-    // 2) 片段命中：压缩插件可能改写空白、包裹 <content>、裁掉首尾，
-    //    此时退化为「该层正文前段 / 尾段」定位，仍能落在该层内容范围内
-    const pieces: string[] = [];
-    for (const c of pool) {
-      for (const len of [400, 200, 100, 60, 32, 16]) {
-        if (c.length <= len) continue;
-        const frag = fromStart ? c.slice(0, len).trim() : c.slice(-len).trim();
-        if (frag.length >= 12) pieces.push(frag);
-      }
-    }
-    for (const p of [...new Set(pieces)]) {
-      const at = fromStart ? clean.indexOf(p) : clean.lastIndexOf(p);
-      if (at !== -1) return { start: at, end: at + p.length };
-    }
-    return null;
-  };
-
-  const blocks = scanPieceBlocks(clean);
-
-  /* 关键一步：先确定「区间楼层对应的块范围」，再让标签包住这一段块链。
-   *
-   * 不能再用「起始层正文首次出现 / 终点层正文末次出现」来定边界 —— 压缩插件会把
-   * 同一批正文重排进多个块，同一句话可能在区间外的块里再次出现，于是标签被撑到
-   * 不该管的块上（表现为「包住了整段 Chat History」= 总结全部历史）。
-   *
-   * 判定标准：一个块只要包含**任意一个区间楼层**的正文，就属于区间块；
-   * 首尾两个区间块即标签边界，区间外的块（例如第 16 层）绝不能被包进去。
-   *
-   * 注意块与楼层是「多对多」：压缩插件把多层合并进同一块，所以不能用
-   * 「一块只认一层」的贪婪匹配，否则区间很窄时会一层都认不出来而退化成整体包裹。*/
-  const inRangeIds = new Set<number>((plan.visibleInRange || []).map(f => f.id));
-  const rangeBlocks: number[] = [];
-  if (inRangeIds.size) {
-    /* 块与楼层是「多对多」且带重复副本：实测块 0 就同时含楼层 0/2/4/6/8/10/12/14
-     * 的剧情正文，而 user 短消息（「就按照最新的advice说的来吧…」）会被合并成
-     * 一份，并在后续块里再出现一次。
-     *
-     * 因此按「块顺序 + 楼层只认首次出现」来归属：
-     *   - 逐块收集它包含的楼层（≥0.3），已认领过的楼层跳过（视作重复副本）；
-     *   - 只要该块认领到**任意一个区间楼层**，它就是区间块。
-     *
-     * 这样区间 5-8 会得到块 0~1（区间层正文实际所在），而不是一路撑到含重复
-     * user 副本的块 4 —— 后者看起来就是「把整段历史都包进去了」。 */
-    const claimed = new Set<number>();
-    blocks.forEach((b, i) => {
-      const hay = normWs(clean.slice(b.innerStart, b.innerEnd));
-      let claimedInRange = false;
-      for (const f of plan.allVisibleFloors || []) {
-        if (claimed.has(f.id)) continue;
-        const a = sentenceAnchors(f.rawContent || f.macroExpanded || '');
-        if (!a.length) continue;
-        if (anchorScore(a, hay) < 0.3) continue;
-        claimed.add(f.id);
-        if (inRangeIds.has(f.id)) claimedInRange = true;
-      }
-      if (claimedInRange) rangeBlocks.push(i);
-    });
-  }
-
-  let bodyStart: number;
-  let bodyEnd: number;
-
-  if (rangeBlocks.length) {
-    bodyStart = blocks[rangeBlocks[0]].openStart;
-    bodyEnd = blocks[rangeBlocks[rangeBlocks.length - 1]].end;
-  } else {
-    /* 兜底：一个区间块都没认出来（例如区间内楼层被插件整体裁掉），
-     * 退回按首/末楼层正文定位，并扩张到所在块边界。 */
-    const firstHit = locate(plan.firstRangeFloor, true);
-    const lastHit = locate(plan.lastRangeFloor, false);
-    if (!firstHit || !lastHit || lastHit.end < firstHit.start) {
-      return `${openTag}\n${clean}\n${closeTag}`;
-    }
-    bodyStart = firstHit.start;
-    bodyEnd = lastHit.end;
-    const fb = blockAt(blocks, firstHit.start);
-    if (fb) bodyStart = fb.openStart;
-    const lb = blockAt(blocks, lastHit.end);
-    if (lb) bodyEnd = lb.end;
-  }
-
-  // 扩张后两端顺序仍须合法，否则整体包一层
-  if (bodyEnd <= bodyStart) return `${openTag}\n${clean}\n${closeTag}`;
-
-  const head = clean.slice(0, bodyStart);
-  const body = clean.slice(bodyStart, bodyEnd);
-  const tail = clean.slice(bodyEnd);
-  return `${head}${openTag}\n${body}\n${closeTag}${tail}`;
-}
-
-/**
- * 区间标签此刻在实发文本里包住的是哪几个块（下标）。
- *
- * `replantRangeTagsInSentText` 与 `sliceChatHistorySentText` 必须用同一套判定，
- * 否则「徽标上说区间内」和「标签实际包住的范围」会互相矛盾。
- */
-function rangeBlockIndexes(
-  text: string,
-  blocks: PieceBlock[],
-  floors: VisibleFloorInfo[],
-  tag?: string,
-): number[] {
-  if (!blocks.length) return [];
-  const openTag = tag ? `<${tag}>` : '';
-  const closeTag = tag ? `</${tag}>` : '';
-  const openPos = openTag ? text.indexOf(openTag) : -1;
-  const closePos = closeTag ? text.lastIndexOf(closeTag) : -1;
-
-  // 标签在块外时，直接用标签位置划范围：包住的就是这两个位置之间的块
-  if (openPos >= 0 && closePos > openPos) {
-    const idx: number[] = [];
-    blocks.forEach((b, i) => {
-      if (b.openStart >= openPos && b.end <= closePos) idx.push(i);
-    });
-    if (idx.length) return idx;
-  }
-
-  // 没有可用标签（未生成/已剥离）时，退回按「块是否含区间楼层正文」判定，
-  // 与 replantRangeTagsInSentText 完全一致：楼层只认首次出现，跳过重复副本。
-  const inRangeIds = new Set<number>(floors.filter(f => f.inRange).map(f => f.id));
-  if (!inRangeIds.size) return [];
-  const claimed = new Set<number>();
-  const hits: number[] = [];
-  blocks.forEach((b, i) => {
-    const hay = normWs(text.slice(b.innerStart, b.innerEnd));
-    let claimedInRange = false;
-    for (const f of floors) {
-      if (claimed.has(f.id)) continue;
-      const a = sentenceAnchors(f.rawContent || f.macroExpanded || '');
-      if (!a.length) continue;
-      if (anchorScore(a, hay) < 0.3) continue;
-      claimed.add(f.id);
-      if (inRangeIds.has(f.id)) claimedInRange = true;
-    }
-    if (claimedInRange) hits.push(i);
-  });
-  if (!hits.length) return [];
-  const list: number[] = [];
-  for (let i = hits[0]; i <= hits[hits.length - 1]; i++) list.push(i);
-  return list;
-}
-
-/* ─────────────── Chat History 实发文本 → 逐块切片（消息楼层视图） ─────────────── */
-
-interface FloorSlice {
-  /** 归属的真实楼层（能对上时才有） */
-  floor: VisibleFloorInfo | null;
+/** 楼层视图里的一条：要么是真实聊天楼层，要么是插件/深度注入条目 */
+export interface ChatLayerItem {
+  /** 对应真实楼层号；注入条目为 null */
+  floorId: number | null;
   role: string;
-  /** 该片段在实发 Chat History 里的真实文本（含插件包裹标签） */
+  /** 真实正文（压缩前的逐条内容，含插件包裹标签） */
   content: string;
-  /** 标题里用的标签，例如 `#1 user (周周)` 或 `剧情块 1` */
+  /** 标题，例如 `#6 assistant (大少女乐队时代Re:birth)` */
   label: string;
-  /** 该片段是否落在总结区间内 */
+  /** 副标题/徽标，例如 `区间起点 <floor_summary>` */
+  badge: string;
   inRange: boolean;
   isFirstInRange: boolean;
   isLastInRange: boolean;
-  /** 是否能在实发文本里对上真实楼层（false = 已合并/已改写） */
-  matched: boolean;
+  /** 来源：真实楼层 / 压缩插件占位 / 深度注入 / 区间标签 */
+  kind: 'floor' | 'plugin' | 'inject' | 'tag';
 }
 
-/** 实发文本里的一个顶层 `<observed_piece>` 语义块（压缩插件的产物） */
-interface PieceBlock {
-  /** class 属性值，例如「剧情」「下段剧情指令」「设定」 */
-  cls: string;
-  /** 开标签起始位置 */
-  openStart: number;
-  /** 开标签之后的正文起点 */
-  innerStart: number;
-  /** 闭标签起始位置 */
-  innerEnd: number;
-  /** 闭标签结束位置（块的整体结束） */
-  end: number;
-}
+const PLUGIN_MARK_PREFIX = '【【压缩相邻消息';
+const DEPTH_INJECT_PREFIXES = ['<OL>', '<ol>'];
 
 /**
- * 扫描实发 Chat History 文本里的顶层 `<observed_piece>` 块。
+ * 把「压缩前 chatHistory 逐条集合」展开成消息楼层列表。
  *
- * 「压缩相邻消息」插件会把多层合并成若干个语义块，块与块之间的文本（通常只剩空白）
- * 不属于任何块 —— 这正是总结区间标签应该待的地方（见 replantRangeTagsInSentText）。
- */
-export function scanPieceBlocks(text: string): PieceBlock[] {
-  const src = String(text ?? '').replace(/\r\n/g, '\n');
-  const out: PieceBlock[] = [];
-  const tagRx = /<(\/?)observed_piece(?=[\s>/])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
-  let cur: { cls: string; openStart: number; innerStart: number } | null = null;
-  let depth = 0;
-  let m: RegExpExecArray | null;
-  while ((m = tagRx.exec(src)) !== null) {
-    const whole = m[0];
-    const isClose = m[1] === '/';
-    if (/\/\s*>$/.test(whole)) continue; // 自闭合，忽略
-    if (!isClose) {
-      if (depth === 0) {
-        const attr = whole.replace(/^<\s*observed_piece/i, '').replace(/>$/, '');
-        const clsMatch = attr.match(/class\s*=\s*"([^"]*)"|class\s*=\s*'([^']*)'/i);
-        const cls = (clsMatch ? clsMatch[1] || clsMatch[2] || '' : '').trim();
-        cur = { cls, openStart: m.index, innerStart: tagRx.lastIndex };
-      }
-      depth++;
-      continue;
-    }
-    depth--;
-    if (depth === 0 && cur) {
-      out.push({
-        cls: cur.cls,
-        openStart: cur.openStart,
-        innerStart: cur.innerStart,
-        innerEnd: m.index,
-        end: tagRx.lastIndex,
-      });
-      cur = null;
-    }
-  }
-  return out;
-}
-
-/** 找出包含指定位置（按偏移量）的块；pos 恰好落在块边界上时也算命中 */
-function blockAt(blocks: PieceBlock[], pos: number): PieceBlock | null {
-  for (const b of blocks) {
-    if (pos >= b.openStart && pos <= b.end) return b;
-  }
-  return null;
-}
-
-/** 归一化空白，便于跨「压缩插件折叠空白」比对 */
-function normWs(text: string): string {
-  return String(text ?? '').replace(/\s+/g, ' ').trim();
-}
-
-/** 从文本里剥掉所有 XML 标签，只留正文（用于楼层指纹比对） */
-function stripAllTags(text: string): string {
-  return String(text ?? '').replace(/<[^>]*>/g, '\n');
-}
-
-/**
- * 取一段文本的「句子指纹集合」。
- * 压缩插件会折叠空白、剔除思维链、合并重复楼层，但**正文句子本身是原样保留**的，
- * 所以句子是最可靠的跨改写比对单位。
- */
-export function sentenceAnchors(text: string, minLen = 12): string[] {
-  const plain = stripAllTags(String(text ?? '').replace(/\r\n/g, '\n'));
-  const segs = plain
-    .split(/[\n。！？…”」）]+/)
-    .map(s => normWs(s))
-    .filter(s => s.length >= minLen);
-  return [...new Set(segs)];
-}
-
-/** 某段文本里有多少句子能在目标文本中找到（0~1），用于替换掉「楼层对齐」 */
-function anchorScore(anchors: string[], haystackNorm: string): number {
-  if (!anchors.length) return 0;
-  let hit = 0;
-  for (const a of anchors) {
-    if (haystackNorm.includes(a)) hit++;
-  }
-  return hit / anchors.length;
-}
-
-/**
- * 把实发 Chat History 文本切成「消息楼层」条目。
+ * ## 为什么必须用压缩前的数据（实测结论）
  *
- * 关键认知（实测）：
- *   开了「压缩相邻消息」后，实发文本不是逐层原文，而是插件重组后的若干
- *   `<observed_piece class="剧情|下段剧情指令|设定">` 语义块；user 楼层被并入块内，
- *   并且重复的 user 短消息被**合并成一份**。因此这里不能按楼层 1:1 展开，
- *   只能按实发文本自身的块结构切分——这样「消息楼层」才是 Chat History 那条内容的分片，
- *   不会再凭空多出已被插件压缩掉的楼层内容。
+ * 「压缩相邻消息」在 `squash_into_one` 模式下按 role 重新分组：所有 assistant 楼层
+ * 合进 `<observed_piece class="剧情">`，user 楼层降级为 `<observed_piece class="下段剧情指令">`。
+ * 压缩后实测同一层的正文会散落在多个块里、相邻楼层正文互相穿插、单个楼层正文出现
+ * 多次副本（楼层 4 的正文同时出现在块 0 与块 3），**楼层边界在压缩后已不可恢复**。
+ * 因此楼层视图只能以压缩前的逐条集合为准，这也正是「提示词查看器」在压缩前看到的形态。
+ *
+ * ## 与真实楼层的对应关系（实测 17 层 → 21 条）
+ *
+ * 逐条顺序与楼层顺序严格同序，user 楼层一一对应；插件占位符（`【【压缩相邻消息-…】】`）
+ * 与 `<OL>` 设定注入不是楼层，单独标注但保留展示（用户要求「插入历史聊天深度的内容也要展示」）。
+ * 区间标签以独立 assistant 消息出现，单独成条。
  */
-export function sliceChatHistorySentText(
-  sentText: string,
+export function buildChatLayers(
+  chatHistoryPre: Array<{ role: string; content: string }>,
   floors: VisibleFloorInfo[],
   tag?: string,
-): FloorSlice[] {
-  const text = String(sentText ?? '').replace(/\r\n/g, '\n');
-  if (!text.trim()) return [];
-
-  const closeTag = tag ? `</${tag}>` : '';
-
-  /* 1) 先按顶层 <observed_piece> 块切；没有该标签则退回楼层候选串切分 */
-  const blocks = scanPieceBlocks(text);
-
-  if (!blocks.length) {
-    return sliceByFloorCandidates(text, floors, tag);
-  }
-
-  /* 2) 划出每块的展示区间：块本体 + 归属它的「空隙文本」
-   *    - 区间标签现在被贴在块**外侧**（见 replantRangeTagsInSentText），
-   *      必须随相邻的块一起展示，否则各块拼接起来就和 Chat History 原文对不上了；
-   *    - 归并规则：开标签归后一块（它包住的是后面的块），闭标签归前一块，
-   *      其余空隙一律归后一块 —— 这样每一块首尾相接，拼起来严格等于原文。 */
-  const spans = blocks.map(b => ({ start: b.openStart, end: b.end }));
-  spans[0].start = 0;
-  for (let i = 1; i < blocks.length; i++) {
-    const gap = text.slice(blocks[i - 1].end, blocks[i].openStart);
-    if (closeTag && gap.includes(closeTag)) {
-      // 闭标签落在块间空隙 → 挂到前一块尾部
-      spans[i - 1].end = blocks[i].openStart;
-      spans[i].start = blocks[i].openStart;
-    } else {
-      // 开标签（或普通空隙）→ 挂到后一块头部
-      spans[i].start = blocks[i - 1].end;
-      spans[i - 1].end = blocks[i - 1].end;
-    }
-  }
-  spans[spans.length - 1].end = text.length;
-
-  /* 3) 用句子指纹把每个块归属到真实楼层 */
-  const usedFloors = new Set<number>();
-  const blockOf = blocks.map(b => {
-    const hay = normWs(text.slice(b.innerStart, b.innerEnd));
-    let bestId = -1;
-    let bestScore = 0;
-    for (const f of floors) {
-      if (usedFloors.has(f.id)) continue;
-      const a = sentenceAnchors(f.rawContent || f.macroExpanded || '');
-      const sc = anchorScore(a, hay);
-      if (sc > bestScore) {
-        bestScore = sc;
-        bestId = f.id;
-      }
-    }
-    let floor: VisibleFloorInfo | null = null;
-    if (bestId >= 0 && bestScore >= 0.3) {
-      floor = floors.find(f => f.id === bestId) || null;
-      if (floor) usedFloors.add(floor.id);
-    }
-    return { block: b, floor };
-  });
-
-  /* 4) 区间边界与 replantRangeTagsInSentText 共用同一套判定：
-   *    标签在块外时按标签位置划范围，标签缺失时退回按块归属楼层是否在区间内。 */
-  const rangeIdx = new Set(rangeBlockIndexes(text, blocks, floors, tag));
-
-  /* 5) 输出：每块一条，标题按块类型 + 归属楼层 */
-  const out: FloorSlice[] = [];
-  blockOf.forEach(({ block, floor }, idx) => {
-    const span = spans[idx];
-    const content = text.slice(span.start, span.end);
-    const cls = block.cls || '内容';
-
-    const inRange = rangeIdx.has(idx);
-    // 起点/终点：rangeIdx 的首尾两块
-    const firstIdx = rangeIdx.size ? Math.min(...rangeIdx) : -1;
-    const lastIdx = rangeIdx.size ? Math.max(...rangeIdx) : -1;
-    const isFirstInRange = idx === firstIdx;
-    const isLastInRange = idx === lastIdx;
-
-    const label = floor
-      ? `#${floor.id} ${floor.role}${floor.name ? ` (${floor.name})` : ''} · ${cls}块`
-      : `${cls}块 ${idx + 1}`;
-    out.push({
-      floor,
-      role: floor?.role || 'assistant',
-      content,
-      label,
-      inRange,
-      isFirstInRange,
-      isLastInRange,
-      matched: !!floor,
-    });
-  });
-
-  return out;
-}
-
-/** 未启用压缩插件时的兜底：按楼层候选串在原文里顺序切分 */
-function sliceByFloorCandidates(
-  text: string,
-  floors: VisibleFloorInfo[],
-  tag?: string,
-): FloorSlice[] {
+): ChatLayerItem[] {
   const openTag = tag ? `<${tag}>` : '';
   const closeTag = tag ? `</${tag}>` : '';
-  const starts: Array<{ floor: VisibleFloorInfo; at: number }> = [];
+  const out: ChatLayerItem[] = [];
+
+  /*
+   * 楼层号认领方式说明（重要）：
+   *
+   * `floors`（= plan.allVisibleFloors）只包含**可见**楼层，已剔除被酒馆/插件隐藏的楼层，
+   * 所以它的 id 常常是不连续的（实测：0,7,8,9,13,14,15,16,17,18）。
+   *
+   * 早前版本用 `byId.get(cursorFloor)`（0,1,2,3… 连续序号）去查，
+   * 只要中间有隐藏楼层就会从第 2 条起全部落空 → 大量「未对上楼层」。
+   *
+   * 正确做法：把 floors 当作**有序队列**，遇到一个真实楼层就顺序取下一个。
+   * chatHistoryPre 里出现的真实楼层顺序与 floors 的顺序一致（都按 message_id 升序）。
+   * 空正文的楼层也要占用一个位置（否则会整体错位），只是不输出。
+   */
   let cursor = 0;
-  for (const f of floors) {
-    const anchors = sentenceAnchors(f.rawContent || f.macroExpanded || '');
-    let best = -1;
-    let bestLen = 0;
-    for (const a of anchors) {
-      const at = text.indexOf(a, cursor);
-      if (at >= 0 && (best === -1 || at < best)) {
-        best = at;
-        bestLen = a.length;
-      }
-    }
-    if (best >= 0) {
-      cursor = best + Math.max(1, bestLen);
-      starts.push({ floor: f, at: best });
-    }
-  }
-  if (!starts.length) {
-    return [
-      {
-        floor: null,
-        role: 'assistant',
+  for (const item of chatHistoryPre) {
+    const text = String(item.content ?? '');
+    const trimmed = text.trim();
+    const isTagOpen = !!openTag && trimmed === openTag;
+    const isTagClose = !!closeTag && trimmed === closeTag;
+    const isPlugin = trimmed.startsWith(PLUGIN_MARK_PREFIX);
+    const isInject = DEPTH_INJECT_PREFIXES.some(p => trimmed.startsWith(p));
+
+    // 区间标签（独立消息）
+    if (isTagOpen) {
+      out.push({
+        floorId: null,
+        role: item.role,
         content: text,
-        label: 'Chat History 全文',
+        label: `区间起点 ${openTag}`,
+        badge: `${item.role} · 总结标记`,
+        inRange: true,
+        isFirstInRange: true,
+        isLastInRange: false,
+        kind: 'tag',
+      });
+      continue;
+    }
+    if (isTagClose) {
+      out.push({
+        floorId: null,
+        role: item.role,
+        content: text,
+        label: `区间终点 ${closeTag}`,
+        badge: `${item.role} · 总结标记`,
+        inRange: true,
+        isFirstInRange: false,
+        isLastInRange: true,
+        kind: 'tag',
+      });
+      continue;
+    }
+    // 压缩插件占位符
+    if (isPlugin) {
+      out.push({
+        floorId: null,
+        role: item.role,
+        content: text,
+        label: `压缩插件标记 ${trimmed}`,
+        badge: `${item.role} · 插件占位`,
         inRange: false,
         isFirstInRange: false,
         isLastInRange: false,
-        matched: false,
-      },
-    ];
-  }
-  const out: FloorSlice[] = [];
-  starts.forEach((s, i) => {
-    const end = i + 1 < starts.length ? starts[i + 1].at : text.length;
-    const frag = text.slice(s.at, end);
+        kind: 'plugin',
+      });
+      continue;
+    }
+    // 深度注入（世界书 @depth 等）
+    if (isInject) {
+      out.push({
+        floorId: null,
+        role: item.role,
+        content: text,
+        label: `深度注入（历史聊天深度插入）`,
+        badge: `${item.role} · 深度注入 · ${trimmed.length} 字`,
+        inRange: false,
+        isFirstInRange: false,
+        isLastInRange: false,
+        kind: 'inject',
+      });
+      continue;
+    }
+    // 真实楼层：按顺序认领下一个可见楼层（空正文也要占位，避免错位）
+    const f = floors[cursor] || null;
+    cursor++;
+    if (!trimmed) continue;
+    const id = f ? f.id : cursor - 1;
+    const inRange = !!f?.inRange;
+    const isFirst = !!f?.isFirstInRange;
+    const isLast = !!f?.isLastInRange;
+    let badge = `${item.role}`;
+    if (inRange && isFirst && isLast) badge += ` · 起点+终点`;
+    else if (inRange && isFirst) badge += ` · 起点`;
+    else if (inRange && isLast) badge += ` · 终点`;
+    else if (inRange) badge += ` · 区间内`;
+    if (!f) badge += ' · 未对上楼层';
     out.push({
-      floor: s.floor,
-      role: s.floor.role,
-      content: frag,
-      label: `#${s.floor.id} ${s.floor.role}${s.floor.name ? ` (${s.floor.name})` : ''}`,
-      inRange: s.floor.inRange,
-      isFirstInRange: s.floor.isFirstInRange || (!!openTag && frag.includes(openTag)),
-      isLastInRange: s.floor.isLastInRange || (!!closeTag && frag.includes(closeTag)),
-      matched: true,
+      floorId: id,
+      role: item.role,
+      content: text,
+      label: `#${id} ${item.role}${f?.name ? ` (${f.name})` : ''}`,
+      badge,
+      inRange,
+      isFirstInRange: isFirst,
+      isLastInRange: isLast,
+      kind: 'floor',
     });
-  });
+  }
   return out;
 }
 
@@ -888,7 +678,7 @@ export async function buildRealPromptSections(
     shaped.restore();
   }
 
-  const { finalMessages, preCollections, activatedWI, chatFloorItems } = snapshot;
+  const { finalMessages, preCollections, activatedWI, chatFloorItems, chatHistoryPre } = snapshot;
 
   /* ── 2) 预设元数据查表 ── */
   const promptsArr: any[] = Array.isArray(ctx.chatCompletionSettings?.prompts)
@@ -910,17 +700,21 @@ export async function buildRealPromptSections(
   };
 
   /* ── 3) 提取「真实发往 API」的 Chat History 内容（与提示词查看器同源） ── */
-  // 实测：promptManager 里 chatHistory 集合在 PROMPT_READY 时是**压缩前**的逐层原文，
+  // 实测：promptManager 里 chatHistory 集合在 PROMPT_READY 时是**压缩前**的逐条数据，
   // 而真正发往 API 的内容会被「压缩相邻消息」折叠成 1 条 <observed_piece class="剧情">
   // （user 楼层变成 <observed_piece class="下段剧情指令"> 子块）。酒馆「提示词查看器」
   // 展示的是后者，所以这里也取实发内容，避免 Chat History 条目多出重复 user 楼层。
+  //
+  // 区间标签由 applySummaryShape 以**独立 assistant 消息**的形式插在首/末楼层外侧，
+  // 压缩后它们依旧留在原处（实测 openAt=3057 恰在楼层 5 之后、楼层 6 之前），
+  // 所以实发文本里标签的位置本来就是正确的，不需要任何「重新贴回」的推算。
   const sentChat = pickSentChatHistoryText(finalMessages, chatFloorItems);
 
   const chatHistoryFinalContent = (() => {
     const raw = sentChat.text;
     if (!plan.tag) return raw;
-    // 压缩后的实发文本里标签会被吞掉/错位，需按楼层正文重新贴回正确位置
-    if (sentChat.fromSent) return replantRangeTagsInSentText(raw, plan);
+    // 压缩后的实发文本：标签由压缩前的独立消息带来，位置已正确
+    if (sentChat.fromSent) return raw;
     // 未压缩：集合就是逐层原文，标签本就落在楼层边界上，直接保留
     if (chatFloorItems.length) return raw;
     // 兜底：退回实发消息拼接时，需把标签提到插件包裹外侧
@@ -1029,45 +823,27 @@ export async function buildRealPromptSections(
   }
 
   /* ── 6) 组装「消息楼层」视图 ──
-   * 这里是「Chat History 单条内容」的分楼层展开，不是另一份独立数据：
-   * 顺序与正文都取真实发往 API 的 Chat History 文本，因此插件（压缩相邻消息）、
-   * 正则、思维链、区间标签的影响全部体现在每一层里。
+   * 逐层展开，数据源是**压缩前**的 chatHistory 逐条集合：
+   *  - 每个真实楼层一条，标题就是它的真实楼号 `#N`；
+   *  - 被插件合并/去掉的东西不会凭空出现（压缩插件的占位符单独标注为「插件占位」）；
+   *  - 插入历史聊天深度的内容（`<OL>` 等 @depth 注入）也单独列出，不被丢弃。
+   *
+   * 不能用「压缩后的实发文本切块」：实测压缩插件按 role 重组，同一层正文会散落在
+   * 多个块里、相邻楼层正文互相穿插，楼层边界在压缩后不可恢复。
    */
-  const visibleFloors = plan.allVisibleFloors.slice();
-  // 与 Chat History 条目同源：直接切分「实发文本」，因此被压缩插件合并掉的 user 楼层
-  // 不会凭空出现在这里；块数、顺序、正文都与提示词查看器完全一致。
-  const floorSlices = sliceChatHistorySentText(chatHistoryFinalContent, visibleFloors, plan.tag);
+  const chatLayers = buildChatLayers(chatHistoryPre, plan.allVisibleFloors, plan.tag);
+  const floorSlices = chatLayers;
 
-  floorSlices.forEach(slice => {
-    const f = slice.floor;
-    const role = slice.role || f?.role || 'assistant';
-    const content = slice.content;
-
-    const openTag = `<${plan.tag}>`;
-    const closeTag = `</${plan.tag}>`;
-
-    let badge = `${role}`;
-    if (!slice.matched) badge = `${role} · 插件合并块`;
-    else if (slice.isFirstInRange && slice.isLastInRange) badge = `${role} · 起点+终点 <${plan.tag}>`;
-    else if (slice.isFirstInRange) badge = `${role} · 起点 <${plan.tag}>`;
-    else if (slice.isLastInRange) badge = `${role} · 终点 </${plan.tag}>`;
-    else if (slice.inRange) badge = `${role} · 区间内`;
-
-    // 一致性校验：起点块必须含开标签、终点块必须含闭标签
-    if (plan.tag && slice.inRange) {
-      if (slice.isFirstInRange && !content.includes(openTag)) badge += ' · ⚠ 缺起始标签';
-      if (slice.isLastInRange && !content.includes(closeTag)) badge += ' · ⚠ 缺结束标签';
-    }
-
+  chatLayers.forEach(layer => {
     sections.push({
-      kind: slice.inRange ? 'range_wrapped' : 'chat_floor',
-      floorId: f?.id,
-      title: slice.label,
-      role,
-      badge,
-      content,
-      isRange: slice.inRange,
-      openByDefault: slice.isFirstInRange || slice.isLastInRange,
+      kind: layer.inRange ? 'range_wrapped' : 'chat_floor',
+      floorId: layer.floorId ?? undefined,
+      title: layer.label,
+      role: layer.role,
+      badge: layer.badge,
+      content: layer.content,
+      isRange: layer.inRange,
+      openByDefault: layer.isFirstInRange || layer.isLastInRange,
       visibleIn: ['floor'],
     });
   });
@@ -1096,14 +872,14 @@ export async function buildRealPromptSections(
 
   const presetCount = sections.filter(s => s.visibleIn?.includes('preset')).length;
   const wiCount = sections.filter(s => s.visibleIn?.includes('worldbook')).length;
-  const floorCount = floorSlices.length;
+  const floorCount = floorSlices.filter(s => s.kind === 'floor' || s.kind === 'tag').length;
 
   const noteText =
     `真实请求拦截（对齐魔法棒）：实发 ${finalMessages.length} 条 API 消息` +
     (totalTokens ? ` · 约 ${totalTokens} tokens` : '') +
     ` · 预设 ${presetCount} 项（Chat History 为单条）` +
     ` · 激活世界书 ${wiCount} 项` +
-    ` · 消息楼层 ${floorCount} 块` +
+    ` · 消息楼层 ${floorCount} 条` +
     ` · 插件/正则处理均已生效`;
 
   return { sections, noteText, messageCount: finalMessages.length, totalTokens };

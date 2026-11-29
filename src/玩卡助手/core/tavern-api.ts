@@ -65,3 +65,52 @@ export async function callTavernApi<T = any>(name: string, ...args: any[]): Prom
   const res = fn(...args);
   return res && typeof res.then === 'function' ? await res : (res as T);
 }
+
+/**
+ * 需要保证存在于脚本作用域的酒馆助手 API。
+ * 全部取自本仓库实际调用点（getChatMessages / 世界书 / slash ...）。
+ */
+const SHIM_API_NAMES = [
+  'getChatMessages',
+  'getLastMessageId',
+  'setChatMessages',
+  'createChatMessages',
+  'deleteChatMessages',
+  'formatAsTavernRegexedString',
+  'getGlobalWorldbookNames',
+  'getCharWorldbookNames',
+  'getChatWorldbookName',
+  'getWorldbook',
+  'slash',
+  'stopGeneration',
+];
+
+/**
+ * 把缺失的酒馆助手 API 补齐到当前作用域。
+ *
+ * 为什么需要：脚本用 `import()` URL 方式加载时，代码可能运行在宿主主窗口而不是
+ * 酒馆助手的沙箱 iframe 里。此时 `getChatMessages` 这类“全局函数”并不存在
+ * （实测主窗口 `typeof window.getChatMessages === "undefined"`，但 `TavernHelper`
+ * 命名空间在），裸调用就会抛 `xxx is not defined`。
+ *
+ * 这里在启动最早期做一次桥接：缺失的函数从 TavernHelper 命名空间 / 宿主 window 取回，
+ * 挂到 globalThis，后续所有裸调用即可正常工作，无需在每个调用点写 try/catch。
+ *
+ * @returns 实际补上的 API 名称，便于自检日志
+ */
+export function installMissingTavernApis(names: string[] = SHIM_API_NAMES): string[] {
+  const g = globalThis as any;
+  const installed: string[] = [];
+  for (const name of names) {
+    try {
+      if (typeof g[name] === 'function') continue;
+      const fn = resolveTavernApi(name);
+      if (!fn) continue;
+      g[name] = fn;
+      installed.push(name);
+    } catch {
+      /* ignore */
+    }
+  }
+  return installed;
+}
