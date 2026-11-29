@@ -312,6 +312,103 @@ async function captureAllViaGenerate(ctx: any, openai: any): Promise<InterceptSn
   return { finalMessages, preCollections, activatedWI, chatFloorItems };
 }
 
+/* ─────────────── Chat History 实发文本（与「提示词查看器」同源） ─────────────── */
+
+/**
+ * 挑出 Chat History 的**真实发送文本**。
+ *
+ * 关键差异（实测）：
+ *  - `promptManager` 的 `chatHistory` 集合在 `CHAT_COMPLETION_PROMPT_READY` 时仍是
+ *    **压缩前**的逐层原文（18 层聊天会变成 21 条，含 8 条重复的 user 短消息）；
+ *  - 真正发往 API 的 Chat History 只有 **1 条** `role=assistant` 的
+ *    `<observed_piece class="剧情">` 合并块，user 楼层被折叠成
+ *    `<observed_piece class="下段剧情指令">` 子块。
+ *
+ * 酒馆「提示词查看器」展示的是**实发**内容，所以这里也优先取实发合并块，
+ * 否则 Chat History 条目会多出大量重复 user 楼层，与查看器对不上。
+ */
+export function pickSentChatHistoryText(
+  finalMessages: Array<{ role: string; content: string }>,
+  chatFloorItems: Array<{ role: string; content: string }>,
+): { text: string; fromSent: boolean } {
+  const merged = finalMessages.filter(m => m.content.includes('<observed_piece'));
+  if (merged.length === 1) return { text: merged[0].content, fromSent: true };
+  if (merged.length > 1) return { text: merged.map(m => m.content).join('\n\n'), fromSent: true };
+
+  // 未开「压缩相邻消息」：集合本身就是逐层原文，拼接即为实发形态
+  if (chatFloorItems.length) {
+    return { text: chatFloorItems.map(m => m.content).join('\n\n'), fromSent: false };
+  }
+  return { text: finalMessages.map(m => m.content).join('\n\n'), fromSent: false };
+}
+
+/**
+ * 把区间标签补回「实发 Chat History 文本」，并落到正确的楼层上。
+ *
+ * 压缩插件会把多层合并进同一条 `<observed_piece>` 消息，写在各楼层正文里的标签
+ * 会被吞掉或错位（实测起点层的 `<tag>` 会整个消失，只剩终点的 `</tag>`）。
+ * 所以这里先清掉残留标签，再按「起点楼层正文首次出现 / 终点楼层正文最后出现」
+ * 的位置重新贴回，保证起止标记落在真实楼层边界上。
+ */
+export function replantRangeTagsInSentText(
+  text: string,
+  plan: SummaryGenerationPlan,
+): string {
+  const tag = String(plan?.tag || '').trim();
+  if (!tag) return String(text ?? '');
+  const openTag = `<${tag}>`;
+  const closeTag = `</${tag}>`;
+
+  let clean = String(text ?? '');
+  if (clean.includes(openTag) || clean.includes(closeTag)) {
+    clean = clean.split(openTag).join('').split(closeTag).join('');
+  }
+
+  /** 用楼层候选串在实发文本里定位该层的正文区间 */
+  const locate = (floor: VisibleFloorInfo | undefined, fromStart: boolean) => {
+    if (!floor) return null;
+    const pool = [...new Set([...floor.candidates.baseTrimmed, ...floor.candidates.trimmedList])]
+      .map(c => String(c || '').trim())
+      .filter(c => c.length >= 12)
+      .sort((a, b) => b.length - a.length);
+
+    // 1) 整层原文直接命中（未压缩/未改写时最准确）
+    for (const c of pool) {
+      const at = fromStart ? clean.indexOf(c) : clean.lastIndexOf(c);
+      if (at !== -1) return { start: at, end: at + c.length };
+    }
+
+    // 2) 片段命中：压缩插件可能改写空白、包裹 <content>、裁掉首尾，
+    //    此时退化为「该层正文前段 / 尾段」定位，仍能落在该层内容范围内
+    const pieces: string[] = [];
+    for (const c of pool) {
+      for (const len of [400, 200, 100, 60, 32, 16]) {
+        if (c.length <= len) continue;
+        const frag = fromStart ? c.slice(0, len).trim() : c.slice(-len).trim();
+        if (frag.length >= 12) pieces.push(frag);
+      }
+    }
+    for (const p of [...new Set(pieces)]) {
+      const at = fromStart ? clean.indexOf(p) : clean.lastIndexOf(p);
+      if (at !== -1) return { start: at, end: at + p.length };
+    }
+    return null;
+  };
+
+  const firstHit = locate(plan.firstRangeFloor, true);
+  const lastHit = locate(plan.lastRangeFloor, false);
+
+  // 定位不到（例如该层被整层裁掉、或候选串被插件改写）时整体包一层，至少成对
+  if (!firstHit || !lastHit || lastHit.end < firstHit.start) {
+    return `${openTag}\n${clean}\n${closeTag}`;
+  }
+
+  const head = clean.slice(0, firstHit.start);
+  const body = clean.slice(firstHit.start, lastHit.end);
+  const tail = clean.slice(lastHit.end);
+  return `${head}${openTag}\n${body}\n${closeTag}${tail}`;
+}
+
 /* ───────────────────────── Chat History → 逐楼层切片 ───────────────────────── */
 
 interface FloorSlice {
@@ -534,29 +631,22 @@ export async function buildRealPromptSections(
     return identifier;
   };
 
-  /* ── 3) 提取经过插件改写后的 Chat History 完整内容 ── */
-  // 在开了「压缩相邻消息」时，楼层被压缩成类似 <observed_piece> 的整块；
-  // 找出包含楼层特征的 finalMessages，如果没开压缩则是多条拼接
-  const chatHistoryFromCollection = chatFloorItems.length > 0;
+  /* ── 3) 提取「真实发往 API」的 Chat History 内容（与提示词查看器同源） ── */
+  // 实测：promptManager 里 chatHistory 集合在 PROMPT_READY 时是**压缩前**的逐层原文，
+  // 而真正发往 API 的内容会被「压缩相邻消息」折叠成 1 条 <observed_piece class="剧情">
+  // （user 楼层变成 <observed_piece class="下段剧情指令"> 子块）。酒馆「提示词查看器」
+  // 展示的是后者，所以这里也取实发内容，避免 Chat History 条目多出重复 user 楼层。
+  const sentChat = pickSentChatHistoryText(finalMessages, chatFloorItems);
 
-  const chatHistoryRawContent = (() => {
-    // ✅ 与酒馆「提示词查看器」完全同源：直接取 promptManager 中 chatHistory 集合的逐条内容。
-    //    原因：总结区间标签是写在各楼层正文里的（`<tag>` 在起点楼层开头、`</tag>` 在终点楼层末尾），
-    //    集合里这些标签始终存在；而实发 finalMessages 还要经过「压缩相邻消息」包裹与预算裁剪，
-    //    起点楼层是 user 短消息时可能整条被裁掉，导致首个 `<tag>` 凭空消失。
-    if (chatHistoryFromCollection) return chatFloorItems.map(m => m.content).join('\n\n');
-
-    // 兜底：集合未截到（例如非 Chat Completion 路径），退回最终实发消息
-    const pieceMsg = finalMessages.find(m => m.content.includes('<observed_piece'));
-    if (pieceMsg) return pieceMsg.content;
-    return finalMessages.map(m => m.content).join('\n\n');
-  })();
-
-  // 仅在「回退到压缩后的实发消息」时才需要把标签提到插件包裹外侧；
-  // 集合本身就是逐层原文，标签位置已经正确，再 hoist 会被多块拼接结构误判。
   const chatHistoryFinalContent = (() => {
-    if (!plan.tag || chatHistoryFromCollection) return chatHistoryRawContent;
-    return hoistTagsOutsideOuterWrappers(chatHistoryRawContent, `<${plan.tag}>`, `</${plan.tag}>`);
+    const raw = sentChat.text;
+    if (!plan.tag) return raw;
+    // 压缩后的实发文本里标签会被吞掉/错位，需按楼层正文重新贴回正确位置
+    if (sentChat.fromSent) return replantRangeTagsInSentText(raw, plan);
+    // 未压缩：集合就是逐层原文，标签本就落在楼层边界上，直接保留
+    if (chatFloorItems.length) return raw;
+    // 兜底：退回实发消息拼接时，需把标签提到插件包裹外侧
+    return hoistTagsOutsideOuterWrappers(raw, `<${plan.tag}>`, `</${plan.tag}>`);
   })();
 
   const sections: PreviewSection[] = [];
