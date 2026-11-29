@@ -409,136 +409,216 @@ export function replantRangeTagsInSentText(
   return `${head}${openTag}\n${body}\n${closeTag}${tail}`;
 }
 
-/* ───────────────────────── Chat History → 逐楼层切片 ───────────────────────── */
+/* ─────────────── Chat History 实发文本 → 逐块切片（消息楼层视图） ─────────────── */
 
 interface FloorSlice {
+  /** 归属的真实楼层（能对上时才有） */
   floor: VisibleFloorInfo | null;
   role: string;
-  /** 该楼层在「实发 Chat History」里的真实文本（含插件包裹标签） */
+  /** 该片段在实发 Chat History 里的真实文本（含插件包裹标签） */
   content: string;
-  /** 内容来源：实发切片 / 实发单条 / 未进入实发（原文兜底） */
-  source: 'sliced' | 'direct' | 'raw';
+  /** 标题里用的标签，例如 `#1 user (周周)` 或 `剧情块 1` */
+  label: string;
+  /** 该片段是否落在总结区间内 */
+  inRange: boolean;
+  isFirstInRange: boolean;
+  isLastInRange: boolean;
+  /** 是否能在实发文本里对上真实楼层（false = 已合并/已改写） */
+  matched: boolean;
 }
 
-/** 把一段文本剥掉外层 XML 壳，取最内层正文用于楼层识别 */
-function peelToInner(text: string): string {
-  let cur = String(text ?? '').replace(/\r\n/g, '\n').trim();
-  for (let i = 0; i < 6; i++) {
-    const m = cur.match(/^<([a-zA-Z_][a-zA-Z0-9_:-]*)(?:\s+(?:[^>"]|"[^"]*"|'[^']*')*)?>([\s\S]*)<\/\1\s*>$/);
-    if (!m) break;
-    cur = m[2].trim();
-  }
-  return cur;
+/** 归一化空白，便于跨「压缩插件折叠空白」比对 */
+function normWs(text: string): string {
+  return String(text ?? '').replace(/\s+/g, ' ').trim();
 }
 
-/** 判断某个切片正文是否属于某一楼层（按候选串比对） */
-function sliceMatchesFloor(innerText: string, floor: VisibleFloorInfo, tag?: string): boolean {
-  const cands = floor?.candidates;
-  if (!cands) return false;
-
-  /** 去掉写在该层正文上的区间总结标签，还原出楼层原文用于比对 */
-  const stripSummaryTags = (text: string): string => {
-    let t = String(text ?? '');
-    if (!tag) return t;
-    const openTag = `<${tag}>`;
-    const closeTag = `</${tag}>`;
-    const trimmedStart = t.trimStart();
-    if (trimmedStart.startsWith(openTag)) t = trimmedStart.slice(openTag.length).replace(/^\n+/, '');
-    const trimmedEnd = t.trimEnd();
-    if (trimmedEnd.endsWith(closeTag)) t = trimmedEnd.slice(0, trimmedEnd.length - closeTag.length).replace(/\n+$/, '');
-    return t;
-  };
-
-  const withoutTags = stripSummaryTags(innerText);
-  if (cands.isEmptyFloor) return !peelToInner(withoutTags).trim();
-  const peeled = peelToInner(withoutTags);
-  /**
-   * 有些层会被插件整条包进一个外壳（如 `<ObservedPiece>`），此时区间标签在里面：
-   *   `<外壳>\n<floor_summary>\n正文\n</外壳>`
-   * 前端显示的切片仍是原文，但比对时要「先剥外壳、再去标签」，否则正文取不出来。
-   */
-  const peeledNoTag = stripSummaryTags(peelToInner(innerText)).trim();
-  const forms = [innerText.trim(), withoutTags.trim(), peeled, peeledNoTag];
-  /**
-   * 候选串本身也可能带区间标签（例如上一轮总结的结果被写回了楼层正文），
-   * 所以两边都要做一次去标签归一，避免「切片去标签、候选带标签」这种错位。
-   */
-  const candTrimmed: string[] = [];
-  for (const c of cands.trimmedList) {
-    candTrimmed.push(c.trim(), stripSummaryTags(c).trim());
-  }
-  const candBase: string[] = [];
-  for (const c of cands.baseTrimmed) {
-    candBase.push(c.trim(), stripSummaryTags(c).trim());
-  }
-  const candTrimmedSet = new Set(candTrimmed.filter(Boolean));
-  const candBaseSet = new Set(candBase.filter(Boolean));
-  for (const form of forms) {
-    if (!form) continue;
-    if (candTrimmedSet.has(form) || candBaseSet.has(form)) return true;
-  }
-  for (const form of forms) {
-    if (!form) continue;
-    const strippedForm = stripSummaryTags(form).trim();
-    if (strippedForm && (candTrimmedSet.has(strippedForm) || candBaseSet.has(strippedForm))) return true;
-    for (const cand of candBaseSet) {
-      if (cand.length >= 12 && form.includes(cand)) return true;
-      if (strippedForm && cand.length >= 12 && strippedForm.includes(cand)) return true;
-    }
-  }
-  return false;
+/** 从文本里剥掉所有 XML 标签，只留正文（用于楼层指纹比对） */
+function stripAllTags(text: string): string {
+  return String(text ?? '').replace(/<[^>]*>/g, '\n');
 }
 
 /**
- * 把「Chat History 集合」按楼层顺序展开为逐层片段。
- *
- * 数据源与酒馆「提示词查看器」完全同源（`promptManager` 的 `chatHistory` 集合），
- * 因此每一层的正文、以及写在该层里的区间总结标签，都是**真实存在**的：
- *  - 起点楼层的正文开头就是 `<tag>`（不会因压缩包裹或预算裁剪而丢失）；
- *  - 终点楼层的正文末尾就是 `</tag>`。
- *
- * 所以这里只做「按顺序贪心配对」，绝不再按 `<observed_piece>` 之类的外壳切块
- * —— 集合里每层的 `<content>` / `<advice>` 等都是正文的一部分，切块会造成错位。
+ * 取一段文本的「句子指纹集合」。
+ * 压缩插件会折叠空白、剔除思维链、合并重复楼层，但**正文句子本身是原样保留**的，
+ * 所以句子是最可靠的跨改写比对单位。
  */
-export function sliceChatHistoryFloors(
-  chatFloorItems: Array<{ role: string; content: string }>,
+export function sentenceAnchors(text: string, minLen = 12): string[] {
+  const plain = stripAllTags(String(text ?? '').replace(/\r\n/g, '\n'));
+  const segs = plain
+    .split(/[\n。！？…”」）]+/)
+    .map(s => normWs(s))
+    .filter(s => s.length >= minLen);
+  return [...new Set(segs)];
+}
+
+/** 某段文本里有多少句子能在目标文本中找到（0~1），用于替换掉「楼层对齐」 */
+function anchorScore(anchors: string[], haystackNorm: string): number {
+  if (!anchors.length) return 0;
+  let hit = 0;
+  for (const a of anchors) {
+    if (haystackNorm.includes(a)) hit++;
+  }
+  return hit / anchors.length;
+}
+
+/**
+ * 把实发 Chat History 文本切成「消息楼层」条目。
+ *
+ * 关键认知（实测）：
+ *   开了「压缩相邻消息」后，实发文本不是逐层原文，而是插件重组后的若干
+ *   `<observed_piece class="剧情|下段剧情指令|设定">` 语义块；user 楼层被并入块内，
+ *   并且重复的 user 短消息被**合并成一份**。因此这里不能按楼层 1:1 展开，
+ *   只能按实发文本自身的块结构切分——这样「消息楼层」才是 Chat History 那条内容的分片，
+ *   不会再凭空多出已被插件压缩掉的楼层内容。
+ */
+export function sliceChatHistorySentText(
+  sentText: string,
   floors: VisibleFloorInfo[],
   tag?: string,
 ): FloorSlice[] {
-  const items = Array.isArray(chatFloorItems) ? chatFloorItems : [];
+  const text = String(sentText ?? '').replace(/\r\n/g, '\n');
+  if (!text.trim()) return [];
 
-  /* 1) 层数与集合条数一致且逐条对得上 —— 最常见的完美情况 */
-  if (items.length && items.length === floors.length) {
-    const exact = items.every((it, i) => sliceMatchesFloor(it.content, floors[i], tag));
-    if (exact) {
-      return floors.map((f, i) => ({
-        floor: f,
-        role: f.role,
-        content: items[i].content,
-        source: 'direct' as const,
-      }));
+  const openTag = tag ? `<${tag}>` : '';
+  const closeTag = tag ? `</${tag}>` : '';
+
+  /* 1) 先按顶层 <observed_piece> 块切；没有该标签则退回楼层候选串切分 */
+  const blocks: Array<{ cls: string; inner: string; whole: string }> = [];
+  const tagRx = /<(\/?)observed_piece(?=[\s>/])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+  let cur: { cls: string; innerStart: number; openStart: number } | null = null;
+  let depth = 0;
+  let m: RegExpExecArray | null;
+  while ((m = tagRx.exec(text)) !== null) {
+    const isClose = m[1] === '/';
+    const whole = m[0];
+    if (/\/\s*>$/.test(whole)) continue; // 自闭合，忽略
+    if (!isClose) {
+      if (depth === 0) {
+        const attr = whole.replace(/^<\s*observed_piece/i, '').replace(/>$/, '');
+        const clsMatch = attr.match(/class\s*=\s*"([^"]*)"|class\s*=\s*'([^']*)'/i);
+        const cls = (clsMatch ? clsMatch[1] || clsMatch[2] || '' : '').trim();
+        cur = { cls, innerStart: tagRx.lastIndex, openStart: m.index };
+      }
+      depth++;
+      continue;
+    }
+    depth--;
+    if (depth === 0 && cur) {
+      const innerEnd = m.index;
+      blocks.push({
+        cls: cur.cls,
+        inner: text.slice(cur.innerStart, innerEnd),
+        whole: text.slice(cur.openStart, tagRx.lastIndex),
+      });
+      cur = null;
     }
   }
 
-  /* 2) 条数不一致（如集合末尾多出「总结指令」条目）—— 顺序贪心配对 */
-  const slices: FloorSlice[] = [];
-  let cursor = 0;
-  for (const f of floors) {
-    let hit = -1;
-    for (let k = cursor; k < items.length; k++) {
-      if (sliceMatchesFloor(items[k].content, f, tag)) {
-        hit = k;
-        break;
+  if (!blocks.length) {
+    return sliceByFloorCandidates(text, floors, tag);
+  }
+  const usedFloors = new Set<number>();
+  const blockOf = blocks.map(b => {
+    const hay = normWs(b.inner);
+    let bestId = -1;
+    let bestScore = 0;
+    for (const f of floors) {
+      if (usedFloors.has(f.id)) continue;
+      const a = sentenceAnchors(f.rawContent || f.macroExpanded || '');
+      const sc = anchorScore(a, hay);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestId = f.id;
       }
     }
-    if (hit >= 0) {
-      cursor = hit + 1;
-      slices.push({ floor: f, role: f.role, content: items[hit].content, source: 'direct' });
-    } else {
-      slices.push({ floor: f, role: f.role, content: '', source: 'raw' });
+    let floor: VisibleFloorInfo | null = null;
+    if (bestId >= 0 && bestScore >= 0.3) {
+      floor = floors.find(f => f.id === bestId) || null;
+      if (floor) usedFloors.add(floor.id);
+    }
+    return { block: b, floor, score: bestScore };
+  });
+
+  /* 3) 输出：每块一条，标题按块类型 + 归属楼层 */
+  const out: FloorSlice[] = [];
+  blockOf.forEach(({ block, floor }, idx) => {
+    const hasOpen = !!openTag && block.inner.includes(openTag);
+    const hasClose = !!closeTag && block.inner.includes(closeTag);
+    const cls = block.cls || '内容';
+    const label = floor
+      ? `#${floor.id} ${floor.role}${floor.name ? ` (${floor.name})` : ''} · ${cls}块`
+      : `${cls}块 ${idx + 1}`;
+    out.push({
+      floor,
+      role: floor?.role || 'assistant',
+      content: block.whole,
+      label,
+      inRange: !!floor?.inRange || hasOpen || hasClose,
+      isFirstInRange: !!floor?.isFirstInRange || hasOpen,
+      isLastInRange: !!floor?.isLastInRange || hasClose,
+      matched: !!floor,
+    });
+  });
+
+  return out;
+}
+
+/** 未启用压缩插件时的兜底：按楼层候选串在原文里顺序切分 */
+function sliceByFloorCandidates(
+  text: string,
+  floors: VisibleFloorInfo[],
+  tag?: string,
+): FloorSlice[] {
+  const openTag = tag ? `<${tag}>` : '';
+  const closeTag = tag ? `</${tag}>` : '';
+  const starts: Array<{ floor: VisibleFloorInfo; at: number }> = [];
+  let cursor = 0;
+  for (const f of floors) {
+    const anchors = sentenceAnchors(f.rawContent || f.macroExpanded || '');
+    let best = -1;
+    let bestLen = 0;
+    for (const a of anchors) {
+      const at = text.indexOf(a, cursor);
+      if (at >= 0 && (best === -1 || at < best)) {
+        best = at;
+        bestLen = a.length;
+      }
+    }
+    if (best >= 0) {
+      cursor = best + Math.max(1, bestLen);
+      starts.push({ floor: f, at: best });
     }
   }
-  return slices;
+  if (!starts.length) {
+    return [
+      {
+        floor: null,
+        role: 'assistant',
+        content: text,
+        label: 'Chat History 全文',
+        inRange: false,
+        isFirstInRange: false,
+        isLastInRange: false,
+        matched: false,
+      },
+    ];
+  }
+  const out: FloorSlice[] = [];
+  starts.forEach((s, i) => {
+    const end = i + 1 < starts.length ? starts[i + 1].at : text.length;
+    const frag = text.slice(s.at, end);
+    out.push({
+      floor: s.floor,
+      role: s.floor.role,
+      content: frag,
+      label: `#${s.floor.id} ${s.floor.role}${s.floor.name ? ` (${s.floor.name})` : ''}`,
+      inRange: s.floor.inRange,
+      isFirstInRange: s.floor.isFirstInRange || (!!openTag && frag.includes(openTag)),
+      isLastInRange: s.floor.isLastInRange || (!!closeTag && frag.includes(closeTag)),
+      matched: true,
+    });
+  });
+  return out;
 }
 
 /* ───────────────────────── 条目名称与分类映射 ───────────────────────── */
@@ -756,47 +836,40 @@ export async function buildRealPromptSections(
    * 正则、思维链、区间标签的影响全部体现在每一层里。
    */
   const visibleFloors = plan.allVisibleFloors.slice();
-  const rawChat = Array.isArray(ctx.chat) ? ctx.chat : [];
-  const floorSlices = sliceChatHistoryFloors(chatFloorItems, visibleFloors, plan.tag);
+  // 与 Chat History 条目同源：直接切分「实发文本」，因此被压缩插件合并掉的 user 楼层
+  // 不会凭空出现在这里；块数、顺序、正文都与提示词查看器完全一致。
+  const floorSlices = sliceChatHistorySentText(chatHistoryFinalContent, visibleFloors, plan.tag);
 
   floorSlices.forEach(slice => {
     const f = slice.floor;
     const role = slice.role || f?.role || 'assistant';
-    let content = slice.content;
-    // 集合里找不到该层时，才回落到原文，并明确标注
-    if (!content && f) {
-      content = String(rawChat[f.id]?.mes ?? '');
-    }
+    const content = slice.content;
 
     const openTag = `<${plan.tag}>`;
     const closeTag = `</${plan.tag}>`;
 
     let badge = `${role}`;
-    if (slice.source === 'raw') badge = `${role} · ⚠ Chat History 未包含该层(原文)`;
-    else if (f && f.isFirstInRange && f.isLastInRange) badge = `${role} · 起点+终点 <${plan.tag}>`;
-    else if (f?.isFirstInRange) badge = `${role} · 起点 <${plan.tag}>`;
-    else if (f?.isLastInRange) badge = `${role} · 终点 </${plan.tag}>`;
-    else if (f?.inRange) badge = `${role} · 区间内`;
-    else badge = `${role}`;
+    if (!slice.matched) badge = `${role} · 插件合并块`;
+    else if (slice.isFirstInRange && slice.isLastInRange) badge = `${role} · 起点+终点 <${plan.tag}>`;
+    else if (slice.isFirstInRange) badge = `${role} · 起点 <${plan.tag}>`;
+    else if (slice.isLastInRange) badge = `${role} · 终点 </${plan.tag}>`;
+    else if (slice.inRange) badge = `${role} · 区间内`;
 
-    // 一致性校验：起点层必须含开标签、终点层必须含闭标签
-    if (f?.inRange && slice.source !== 'raw') {
-      const hasOpen = content.includes(openTag);
-      const hasClose = content.includes(closeTag);
-      if (f.isFirstInRange && !hasOpen) badge += ' · ⚠ 缺起始标签';
-      if (f.isLastInRange && !hasClose) badge += ' · ⚠ 缺结束标签';
+    // 一致性校验：起点块必须含开标签、终点块必须含闭标签
+    if (plan.tag && slice.inRange) {
+      if (slice.isFirstInRange && !content.includes(openTag)) badge += ' · ⚠ 缺起始标签';
+      if (slice.isLastInRange && !content.includes(closeTag)) badge += ' · ⚠ 缺结束标签';
     }
 
-    const idText = f ? `#${f.id}` : '#(合成块)';
     sections.push({
-      kind: f?.inRange ? 'range_wrapped' : 'chat_floor',
+      kind: slice.inRange ? 'range_wrapped' : 'chat_floor',
       floorId: f?.id,
-      title: `${idText} ${role}${f?.name ? ` (${f.name})` : ''}${f?.inRange ? ' · 总结区间' : ''}`,
+      title: slice.label,
       role,
       badge,
       content,
-      isRange: !!f?.inRange,
-      openByDefault: !!f && (f.isFirstInRange || f.isLastInRange),
+      isRange: slice.inRange,
+      openByDefault: slice.isFirstInRange || slice.isLastInRange,
       visibleIn: ['floor'],
     });
   });
@@ -825,14 +898,14 @@ export async function buildRealPromptSections(
 
   const presetCount = sections.filter(s => s.visibleIn?.includes('preset')).length;
   const wiCount = sections.filter(s => s.visibleIn?.includes('worldbook')).length;
-  const floorCount = visibleFloors.length;
+  const floorCount = floorSlices.length;
 
   const noteText =
     `真实请求拦截（对齐魔法棒）：实发 ${finalMessages.length} 条 API 消息` +
     (totalTokens ? ` · 约 ${totalTokens} tokens` : '') +
     ` · 预设 ${presetCount} 项（Chat History 为单条）` +
     ` · 激活世界书 ${wiCount} 项` +
-    ` · 消息楼层 ${floorCount} 层` +
+    ` · 消息楼层 ${floorCount} 块` +
     ` · 插件/正则处理均已生效`;
 
   return { sections, noteText, messageCount: finalMessages.length, totalTokens };
