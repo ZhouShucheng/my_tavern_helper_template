@@ -353,15 +353,20 @@ export function pickSentChatHistoryText(
  *     <observed_piece class="剧情"><floor_summary><content>…</content></observed_piece>
  *     <observed_piece class="下段剧情指令">…</floor_summary></observed_piece>
  *
- *   正确（包住整个块链，标签自成一层）：
+ *   正确（只包住**区间楼层**对应的那段块链，标签自成一层）：
+ *     <observed_piece class="剧情">…</observed_piece>   ← 区间外的块，不带标签
  *     <floor_summary>
- *     <observed_piece class="剧情">…</observed_piece>
+ *     <observed_piece class="剧情">…</observed_piece>   ← 区间块
  *     <observed_piece class="下段剧情指令">…</observed_piece>
  *     </floor_summary>
+ *     <observed_piece class="剧情">…</observed_piece>   ← 区间外的块，不带标签
  *
- * 定位策略：先用楼层候选串找出起点层/终点层正文在实发文本里的大致偏移，
- * 再把它**扩展**到所在 `<observed_piece>` 块的边界（起点取块起点、终点取块终点），
- * 这样开标签一定落在块之前、闭标签一定落在块之后。
+ * 注意：标签绝不能包住整条 Chat History —— 那等于「总结全部历史」，
+ * 与用户填写的区间无关。只有区间楼层所映射的那几个块才该被包住。
+ *
+ * 定位策略：主判定按「块归属楼层」找出区间块（见下方 claimed 逻辑），
+ * 标签边界取首/末区间块的块边界；只有当区间块一个都认不出来时才兜底，
+ * 退回用楼层候选串找正文偏移并扩张到所在块边界。
  */
 export function replantRangeTagsInSentText(
   text: string,
@@ -408,22 +413,69 @@ export function replantRangeTagsInSentText(
     return null;
   };
 
-  const firstHit = locate(plan.firstRangeFloor, true);
-  const lastHit = locate(plan.lastRangeFloor, false);
+  const blocks = scanPieceBlocks(clean);
 
-  // 定位不到（例如该层被整层裁掉、或候选串被插件改写）时整体包一层，至少成对
-  if (!firstHit || !lastHit || lastHit.end < firstHit.start) {
-    return `${openTag}\n${clean}\n${closeTag}`;
+  /* 关键一步：先确定「区间楼层对应的块范围」，再让标签包住这一段块链。
+   *
+   * 不能再用「起始层正文首次出现 / 终点层正文末次出现」来定边界 —— 压缩插件会把
+   * 同一批正文重排进多个块，同一句话可能在区间外的块里再次出现，于是标签被撑到
+   * 不该管的块上（表现为「包住了整段 Chat History」= 总结全部历史）。
+   *
+   * 判定标准：一个块只要包含**任意一个区间楼层**的正文，就属于区间块；
+   * 首尾两个区间块即标签边界，区间外的块（例如第 16 层）绝不能被包进去。
+   *
+   * 注意块与楼层是「多对多」：压缩插件把多层合并进同一块，所以不能用
+   * 「一块只认一层」的贪婪匹配，否则区间很窄时会一层都认不出来而退化成整体包裹。*/
+  const inRangeIds = new Set<number>((plan.visibleInRange || []).map(f => f.id));
+  const rangeBlocks: number[] = [];
+  if (inRangeIds.size) {
+    /* 块与楼层是「多对多」且带重复副本：实测块 0 就同时含楼层 0/2/4/6/8/10/12/14
+     * 的剧情正文，而 user 短消息（「就按照最新的advice说的来吧…」）会被合并成
+     * 一份，并在后续块里再出现一次。
+     *
+     * 因此按「块顺序 + 楼层只认首次出现」来归属：
+     *   - 逐块收集它包含的楼层（≥0.3），已认领过的楼层跳过（视作重复副本）；
+     *   - 只要该块认领到**任意一个区间楼层**，它就是区间块。
+     *
+     * 这样区间 5-8 会得到块 0~1（区间层正文实际所在），而不是一路撑到含重复
+     * user 副本的块 4 —— 后者看起来就是「把整段历史都包进去了」。 */
+    const claimed = new Set<number>();
+    blocks.forEach((b, i) => {
+      const hay = normWs(clean.slice(b.innerStart, b.innerEnd));
+      let claimedInRange = false;
+      for (const f of plan.allVisibleFloors || []) {
+        if (claimed.has(f.id)) continue;
+        const a = sentenceAnchors(f.rawContent || f.macroExpanded || '');
+        if (!a.length) continue;
+        if (anchorScore(a, hay) < 0.3) continue;
+        claimed.add(f.id);
+        if (inRangeIds.has(f.id)) claimedInRange = true;
+      }
+      if (claimedInRange) rangeBlocks.push(i);
+    });
   }
 
-  /* 关键：把命中范围向外扩张到所在 <observed_piece> 块的边界，标签才能落在块外 */
-  const blocks = scanPieceBlocks(clean);
-  let bodyStart = firstHit.start;
-  let bodyEnd = lastHit.end;
-  const firstBlock = blockAt(blocks, firstHit.start);
-  if (firstBlock) bodyStart = firstBlock.openStart;
-  const lastBlock = blockAt(blocks, lastHit.end);
-  if (lastBlock) bodyEnd = lastBlock.end;
+  let bodyStart: number;
+  let bodyEnd: number;
+
+  if (rangeBlocks.length) {
+    bodyStart = blocks[rangeBlocks[0]].openStart;
+    bodyEnd = blocks[rangeBlocks[rangeBlocks.length - 1]].end;
+  } else {
+    /* 兜底：一个区间块都没认出来（例如区间内楼层被插件整体裁掉），
+     * 退回按首/末楼层正文定位，并扩张到所在块边界。 */
+    const firstHit = locate(plan.firstRangeFloor, true);
+    const lastHit = locate(plan.lastRangeFloor, false);
+    if (!firstHit || !lastHit || lastHit.end < firstHit.start) {
+      return `${openTag}\n${clean}\n${closeTag}`;
+    }
+    bodyStart = firstHit.start;
+    bodyEnd = lastHit.end;
+    const fb = blockAt(blocks, firstHit.start);
+    if (fb) bodyStart = fb.openStart;
+    const lb = blockAt(blocks, lastHit.end);
+    if (lb) bodyEnd = lb.end;
+  }
 
   // 扩张后两端顺序仍须合法，否则整体包一层
   if (bodyEnd <= bodyStart) return `${openTag}\n${clean}\n${closeTag}`;
@@ -432,6 +484,58 @@ export function replantRangeTagsInSentText(
   const body = clean.slice(bodyStart, bodyEnd);
   const tail = clean.slice(bodyEnd);
   return `${head}${openTag}\n${body}\n${closeTag}${tail}`;
+}
+
+/**
+ * 区间标签此刻在实发文本里包住的是哪几个块（下标）。
+ *
+ * `replantRangeTagsInSentText` 与 `sliceChatHistorySentText` 必须用同一套判定，
+ * 否则「徽标上说区间内」和「标签实际包住的范围」会互相矛盾。
+ */
+function rangeBlockIndexes(
+  text: string,
+  blocks: PieceBlock[],
+  floors: VisibleFloorInfo[],
+  tag?: string,
+): number[] {
+  if (!blocks.length) return [];
+  const openTag = tag ? `<${tag}>` : '';
+  const closeTag = tag ? `</${tag}>` : '';
+  const openPos = openTag ? text.indexOf(openTag) : -1;
+  const closePos = closeTag ? text.lastIndexOf(closeTag) : -1;
+
+  // 标签在块外时，直接用标签位置划范围：包住的就是这两个位置之间的块
+  if (openPos >= 0 && closePos > openPos) {
+    const idx: number[] = [];
+    blocks.forEach((b, i) => {
+      if (b.openStart >= openPos && b.end <= closePos) idx.push(i);
+    });
+    if (idx.length) return idx;
+  }
+
+  // 没有可用标签（未生成/已剥离）时，退回按「块是否含区间楼层正文」判定，
+  // 与 replantRangeTagsInSentText 完全一致：楼层只认首次出现，跳过重复副本。
+  const inRangeIds = new Set<number>(floors.filter(f => f.inRange).map(f => f.id));
+  if (!inRangeIds.size) return [];
+  const claimed = new Set<number>();
+  const hits: number[] = [];
+  blocks.forEach((b, i) => {
+    const hay = normWs(text.slice(b.innerStart, b.innerEnd));
+    let claimedInRange = false;
+    for (const f of floors) {
+      if (claimed.has(f.id)) continue;
+      const a = sentenceAnchors(f.rawContent || f.macroExpanded || '');
+      if (!a.length) continue;
+      if (anchorScore(a, hay) < 0.3) continue;
+      claimed.add(f.id);
+      if (inRangeIds.has(f.id)) claimedInRange = true;
+    }
+    if (claimedInRange) hits.push(i);
+  });
+  if (!hits.length) return [];
+  const list: number[] = [];
+  for (let i = hits[0]; i <= hits[hits.length - 1]; i++) list.push(i);
+  return list;
 }
 
 /* ─────────────── Chat History 实发文本 → 逐块切片（消息楼层视图） ─────────────── */
@@ -568,7 +672,6 @@ export function sliceChatHistorySentText(
   const text = String(sentText ?? '').replace(/\r\n/g, '\n');
   if (!text.trim()) return [];
 
-  const openTag = tag ? `<${tag}>` : '';
   const closeTag = tag ? `</${tag}>` : '';
 
   /* 1) 先按顶层 <observed_piece> 块切；没有该标签则退回楼层候选串切分 */
@@ -622,11 +725,9 @@ export function sliceChatHistorySentText(
     return { block: b, floor };
   });
 
-  /* 4) 区间边界改用「标签在原文里的位置」判定，而不是楼层自身标记：
-   *    标签已提到块外侧，起点/终点分别落在首块之前、末块之后。 */
-  const openPos = openTag ? text.indexOf(openTag) : -1;
-  const closePos = closeTag ? text.lastIndexOf(closeTag) : -1;
-  const hasRangeTag = openPos >= 0 || closePos >= 0;
+  /* 4) 区间边界与 replantRangeTagsInSentText 共用同一套判定：
+   *    标签在块外时按标签位置划范围，标签缺失时退回按块归属楼层是否在区间内。 */
+  const rangeIdx = new Set(rangeBlockIndexes(text, blocks, floors, tag));
 
   /* 5) 输出：每块一条，标题按块类型 + 归属楼层 */
   const out: FloorSlice[] = [];
@@ -635,18 +736,12 @@ export function sliceChatHistorySentText(
     const content = text.slice(span.start, span.end);
     const cls = block.cls || '内容';
 
-    const hasOpen = !!openTag && content.includes(openTag);
-    const hasClose = !!closeTag && content.includes(closeTag);
-
-    let inRange: boolean;
-    if (hasRangeTag) {
-      // 落在区间内 = 自己身上挂着边界标签，或整块都在开/闭标签之间
-      const inside = span.start >= (openPos >= 0 ? openPos : span.start)
-        && span.end <= (closePos >= 0 ? closePos : span.end);
-      inRange = hasOpen || hasClose || inside;
-    } else {
-      inRange = !!floor?.inRange;
-    }
+    const inRange = rangeIdx.has(idx);
+    // 起点/终点：rangeIdx 的首尾两块
+    const firstIdx = rangeIdx.size ? Math.min(...rangeIdx) : -1;
+    const lastIdx = rangeIdx.size ? Math.max(...rangeIdx) : -1;
+    const isFirstInRange = idx === firstIdx;
+    const isLastInRange = idx === lastIdx;
 
     const label = floor
       ? `#${floor.id} ${floor.role}${floor.name ? ` (${floor.name})` : ''} · ${cls}块`
@@ -657,8 +752,8 @@ export function sliceChatHistorySentText(
       content,
       label,
       inRange,
-      isFirstInRange: hasRangeTag ? hasOpen : !!floor?.isFirstInRange,
-      isLastInRange: hasRangeTag ? hasClose : !!floor?.isLastInRange,
+      isFirstInRange,
+      isLastInRange,
       matched: !!floor,
     });
   });
