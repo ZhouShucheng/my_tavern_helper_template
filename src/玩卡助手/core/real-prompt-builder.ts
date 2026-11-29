@@ -343,12 +343,25 @@ export function pickSentChatHistoryText(
 }
 
 /**
- * 把区间标签补回「实发 Chat History 文本」，并落到正确的楼层上。
+ * 把区间标签补回「实发 Chat History 文本」，并且**落在 `<observed_piece>` 块外侧**。
  *
  * 压缩插件会把多层合并进同一条 `<observed_piece>` 消息，写在各楼层正文里的标签
  * 会被吞掉或错位（实测起点层的 `<tag>` 会整个消失，只剩终点的 `</tag>`）。
- * 所以这里先清掉残留标签，再按「起点楼层正文首次出现 / 终点楼层正文最后出现」
- * 的位置重新贴回，保证起止标记落在真实楼层边界上。
+ * 重新贴回时必须注意容器层级：
+ *
+ *   错误（贴在块内，且开闭分属两块 → XML 非法）：
+ *     <observed_piece class="剧情"><floor_summary><content>…</content></observed_piece>
+ *     <observed_piece class="下段剧情指令">…</floor_summary></observed_piece>
+ *
+ *   正确（包住整个块链，标签自成一层）：
+ *     <floor_summary>
+ *     <observed_piece class="剧情">…</observed_piece>
+ *     <observed_piece class="下段剧情指令">…</observed_piece>
+ *     </floor_summary>
+ *
+ * 定位策略：先用楼层候选串找出起点层/终点层正文在实发文本里的大致偏移，
+ * 再把它**扩展**到所在 `<observed_piece>` 块的边界（起点取块起点、终点取块终点），
+ * 这样开标签一定落在块之前、闭标签一定落在块之后。
  */
 export function replantRangeTagsInSentText(
   text: string,
@@ -359,7 +372,7 @@ export function replantRangeTagsInSentText(
   const openTag = `<${tag}>`;
   const closeTag = `</${tag}>`;
 
-  let clean = String(text ?? '');
+  let clean = String(text ?? '').replace(/\r\n/g, '\n');
   if (clean.includes(openTag) || clean.includes(closeTag)) {
     clean = clean.split(openTag).join('').split(closeTag).join('');
   }
@@ -403,9 +416,21 @@ export function replantRangeTagsInSentText(
     return `${openTag}\n${clean}\n${closeTag}`;
   }
 
-  const head = clean.slice(0, firstHit.start);
-  const body = clean.slice(firstHit.start, lastHit.end);
-  const tail = clean.slice(lastHit.end);
+  /* 关键：把命中范围向外扩张到所在 <observed_piece> 块的边界，标签才能落在块外 */
+  const blocks = scanPieceBlocks(clean);
+  let bodyStart = firstHit.start;
+  let bodyEnd = lastHit.end;
+  const firstBlock = blockAt(blocks, firstHit.start);
+  if (firstBlock) bodyStart = firstBlock.openStart;
+  const lastBlock = blockAt(blocks, lastHit.end);
+  if (lastBlock) bodyEnd = lastBlock.end;
+
+  // 扩张后两端顺序仍须合法，否则整体包一层
+  if (bodyEnd <= bodyStart) return `${openTag}\n${clean}\n${closeTag}`;
+
+  const head = clean.slice(0, bodyStart);
+  const body = clean.slice(bodyStart, bodyEnd);
+  const tail = clean.slice(bodyEnd);
   return `${head}${openTag}\n${body}\n${closeTag}${tail}`;
 }
 
@@ -425,6 +450,70 @@ interface FloorSlice {
   isLastInRange: boolean;
   /** 是否能在实发文本里对上真实楼层（false = 已合并/已改写） */
   matched: boolean;
+}
+
+/** 实发文本里的一个顶层 `<observed_piece>` 语义块（压缩插件的产物） */
+interface PieceBlock {
+  /** class 属性值，例如「剧情」「下段剧情指令」「设定」 */
+  cls: string;
+  /** 开标签起始位置 */
+  openStart: number;
+  /** 开标签之后的正文起点 */
+  innerStart: number;
+  /** 闭标签起始位置 */
+  innerEnd: number;
+  /** 闭标签结束位置（块的整体结束） */
+  end: number;
+}
+
+/**
+ * 扫描实发 Chat History 文本里的顶层 `<observed_piece>` 块。
+ *
+ * 「压缩相邻消息」插件会把多层合并成若干个语义块，块与块之间的文本（通常只剩空白）
+ * 不属于任何块 —— 这正是总结区间标签应该待的地方（见 replantRangeTagsInSentText）。
+ */
+export function scanPieceBlocks(text: string): PieceBlock[] {
+  const src = String(text ?? '').replace(/\r\n/g, '\n');
+  const out: PieceBlock[] = [];
+  const tagRx = /<(\/?)observed_piece(?=[\s>/])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+  let cur: { cls: string; openStart: number; innerStart: number } | null = null;
+  let depth = 0;
+  let m: RegExpExecArray | null;
+  while ((m = tagRx.exec(src)) !== null) {
+    const whole = m[0];
+    const isClose = m[1] === '/';
+    if (/\/\s*>$/.test(whole)) continue; // 自闭合，忽略
+    if (!isClose) {
+      if (depth === 0) {
+        const attr = whole.replace(/^<\s*observed_piece/i, '').replace(/>$/, '');
+        const clsMatch = attr.match(/class\s*=\s*"([^"]*)"|class\s*=\s*'([^']*)'/i);
+        const cls = (clsMatch ? clsMatch[1] || clsMatch[2] || '' : '').trim();
+        cur = { cls, openStart: m.index, innerStart: tagRx.lastIndex };
+      }
+      depth++;
+      continue;
+    }
+    depth--;
+    if (depth === 0 && cur) {
+      out.push({
+        cls: cur.cls,
+        openStart: cur.openStart,
+        innerStart: cur.innerStart,
+        innerEnd: m.index,
+        end: tagRx.lastIndex,
+      });
+      cur = null;
+    }
+  }
+  return out;
+}
+
+/** 找出包含指定位置（按偏移量）的块；pos 恰好落在块边界上时也算命中 */
+function blockAt(blocks: PieceBlock[], pos: number): PieceBlock | null {
+  for (const b of blocks) {
+    if (pos >= b.openStart && pos <= b.end) return b;
+  }
+  return null;
 }
 
 /** 归一化空白，便于跨「压缩插件折叠空白」比对 */
@@ -483,43 +572,37 @@ export function sliceChatHistorySentText(
   const closeTag = tag ? `</${tag}>` : '';
 
   /* 1) 先按顶层 <observed_piece> 块切；没有该标签则退回楼层候选串切分 */
-  const blocks: Array<{ cls: string; inner: string; whole: string }> = [];
-  const tagRx = /<(\/?)observed_piece(?=[\s>/])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
-  let cur: { cls: string; innerStart: number; openStart: number } | null = null;
-  let depth = 0;
-  let m: RegExpExecArray | null;
-  while ((m = tagRx.exec(text)) !== null) {
-    const isClose = m[1] === '/';
-    const whole = m[0];
-    if (/\/\s*>$/.test(whole)) continue; // 自闭合，忽略
-    if (!isClose) {
-      if (depth === 0) {
-        const attr = whole.replace(/^<\s*observed_piece/i, '').replace(/>$/, '');
-        const clsMatch = attr.match(/class\s*=\s*"([^"]*)"|class\s*=\s*'([^']*)'/i);
-        const cls = (clsMatch ? clsMatch[1] || clsMatch[2] || '' : '').trim();
-        cur = { cls, innerStart: tagRx.lastIndex, openStart: m.index };
-      }
-      depth++;
-      continue;
-    }
-    depth--;
-    if (depth === 0 && cur) {
-      const innerEnd = m.index;
-      blocks.push({
-        cls: cur.cls,
-        inner: text.slice(cur.innerStart, innerEnd),
-        whole: text.slice(cur.openStart, tagRx.lastIndex),
-      });
-      cur = null;
-    }
-  }
+  const blocks = scanPieceBlocks(text);
 
   if (!blocks.length) {
     return sliceByFloorCandidates(text, floors, tag);
   }
+
+  /* 2) 划出每块的展示区间：块本体 + 归属它的「空隙文本」
+   *    - 区间标签现在被贴在块**外侧**（见 replantRangeTagsInSentText），
+   *      必须随相邻的块一起展示，否则各块拼接起来就和 Chat History 原文对不上了；
+   *    - 归并规则：开标签归后一块（它包住的是后面的块），闭标签归前一块，
+   *      其余空隙一律归后一块 —— 这样每一块首尾相接，拼起来严格等于原文。 */
+  const spans = blocks.map(b => ({ start: b.openStart, end: b.end }));
+  spans[0].start = 0;
+  for (let i = 1; i < blocks.length; i++) {
+    const gap = text.slice(blocks[i - 1].end, blocks[i].openStart);
+    if (closeTag && gap.includes(closeTag)) {
+      // 闭标签落在块间空隙 → 挂到前一块尾部
+      spans[i - 1].end = blocks[i].openStart;
+      spans[i].start = blocks[i].openStart;
+    } else {
+      // 开标签（或普通空隙）→ 挂到后一块头部
+      spans[i].start = blocks[i - 1].end;
+      spans[i - 1].end = blocks[i - 1].end;
+    }
+  }
+  spans[spans.length - 1].end = text.length;
+
+  /* 3) 用句子指纹把每个块归属到真实楼层 */
   const usedFloors = new Set<number>();
   const blockOf = blocks.map(b => {
-    const hay = normWs(b.inner);
+    const hay = normWs(text.slice(b.innerStart, b.innerEnd));
     let bestId = -1;
     let bestScore = 0;
     for (const f of floors) {
@@ -536,26 +619,46 @@ export function sliceChatHistorySentText(
       floor = floors.find(f => f.id === bestId) || null;
       if (floor) usedFloors.add(floor.id);
     }
-    return { block: b, floor, score: bestScore };
+    return { block: b, floor };
   });
 
-  /* 3) 输出：每块一条，标题按块类型 + 归属楼层 */
+  /* 4) 区间边界改用「标签在原文里的位置」判定，而不是楼层自身标记：
+   *    标签已提到块外侧，起点/终点分别落在首块之前、末块之后。 */
+  const openPos = openTag ? text.indexOf(openTag) : -1;
+  const closePos = closeTag ? text.lastIndexOf(closeTag) : -1;
+  const hasRangeTag = openPos >= 0 || closePos >= 0;
+
+  /* 5) 输出：每块一条，标题按块类型 + 归属楼层 */
   const out: FloorSlice[] = [];
   blockOf.forEach(({ block, floor }, idx) => {
-    const hasOpen = !!openTag && block.inner.includes(openTag);
-    const hasClose = !!closeTag && block.inner.includes(closeTag);
+    const span = spans[idx];
+    const content = text.slice(span.start, span.end);
     const cls = block.cls || '内容';
+
+    const hasOpen = !!openTag && content.includes(openTag);
+    const hasClose = !!closeTag && content.includes(closeTag);
+
+    let inRange: boolean;
+    if (hasRangeTag) {
+      // 落在区间内 = 自己身上挂着边界标签，或整块都在开/闭标签之间
+      const inside = span.start >= (openPos >= 0 ? openPos : span.start)
+        && span.end <= (closePos >= 0 ? closePos : span.end);
+      inRange = hasOpen || hasClose || inside;
+    } else {
+      inRange = !!floor?.inRange;
+    }
+
     const label = floor
       ? `#${floor.id} ${floor.role}${floor.name ? ` (${floor.name})` : ''} · ${cls}块`
       : `${cls}块 ${idx + 1}`;
     out.push({
       floor,
       role: floor?.role || 'assistant',
-      content: block.whole,
+      content,
       label,
-      inRange: !!floor?.inRange || hasOpen || hasClose,
-      isFirstInRange: !!floor?.isFirstInRange || hasOpen,
-      isLastInRange: !!floor?.isLastInRange || hasClose,
+      inRange,
+      isFirstInRange: hasRangeTag ? hasOpen : !!floor?.isFirstInRange,
+      isLastInRange: hasRangeTag ? hasClose : !!floor?.isLastInRange,
       matched: !!floor,
     });
   });
