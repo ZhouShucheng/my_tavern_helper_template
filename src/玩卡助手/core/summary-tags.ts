@@ -15,6 +15,12 @@ export interface OuterWrapperInfo {
   inner: string;
 }
 
+/**
+ * 反斜杠单字符常量。
+ * 模板字面量里写 `\s` 会被求值成字母 `s`；用 `${BS}s` 才能拼出正则里的 `\s`。
+ */
+const BS = '\\';
+
 export interface FloorRangeInspection {
   inRange: ChatMessage[];
   visibleInRange: ChatMessage[];
@@ -46,7 +52,13 @@ export function parseWholeOuterWrapper(text: string): OuterWrapperInfo | null {
   const closeMatch = s.match(new RegExp(`<\\/\\s*(${escapeRegExpStr(tagName)})\\s*>$`, 'i'));
   if (!closeMatch) return null;
 
-  const tagRx = new RegExp(`<(\/?)\s*${escapeRegExpStr(tagName)}(?=[\s>/])(?:[^>"']|"[^"]*"|'[^']*')*>`, 'gi');
+  // ⚠️ 模板字面量里必须用 `${BS}s`：直接写 `\s` 会被 JavaScript 求值成字母 s，
+  //    生成的正则就成了 `<(\/?)s*observed_piece(?=[s>/]…`，对带属性的标签
+  //    （<observed_piece class="…">）完全匹配不上 —— 这正是首个总结标签丢失的根因。
+  const tagRx = new RegExp(
+    `<(/?)${BS}s*${escapeRegExpStr(tagName)}(?=[${BS}s>/])(?:[^>"']|"[^"]*"|'[^']*')*>`,
+    'gi',
+  );
   let depth = 0;
   let m: RegExpExecArray | null;
   while ((m = tagRx.exec(s)) !== null) {
@@ -654,6 +666,102 @@ export interface FloorMatchResult {
   length?: number;
 }
 
+export interface TopLevelBlock {
+  /** 顶层标签在原文中的起始位置 */
+  start: number;
+  /** 顶层标签在原文中的结束位置（闭合标签之后） */
+  end: number;
+  /** 开标签结束位置，即 inner 的起点 */
+  innerStart: number;
+  tagName: string;
+  openStr: string;
+  inner: string;
+}
+
+const TOP_LEVEL_TAG_SRC =
+  "<(\\/)?\\s*([a-zA-Z_][a-zA-Z0-9_:-]*)(?:\\s+(?:[^>\"']|\"[^\"]*\"|'[^']*')*)?>";
+
+/**
+ * 把一条消息拆成「顶层 XML 块」。
+ *
+ * 「压缩相邻消息」等插件会把多层楼层拼进同一条 assistant 消息，形如：
+ *   <observed_piece class="下段剧情指令">…第1层…</observed_piece>
+ *   <observed_piece class="剧情">…第2层…</observed_piece>
+ * 此时整条消息的 role 已不能代表每块的真实 role，必须按块拆开逐块匹配。
+ */
+export function splitTopLevelBlocks(text: unknown): TopLevelBlock[] {
+  const s = normLF(text);
+  if (!s || s.indexOf('<') === -1) return [];
+  const rx = new RegExp(TOP_LEVEL_TAG_SRC, 'g');
+  const blocks: TopLevelBlock[] = [];
+  let depth = 0;
+  let top: TopLevelBlock | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(s)) !== null) {
+    const whole = m[0];
+    const isClose = m[1] === '/';
+    const tagName = String(m[2] || '');
+    if (/\/\s*>$/.test(whole)) continue;
+    if (!isClose) {
+      if (depth === 0) {
+        top = {
+          start: m.index,
+          end: rx.lastIndex,
+          innerStart: rx.lastIndex,
+          tagName,
+          openStr: whole,
+          inner: '',
+        };
+      }
+      depth++;
+      continue;
+    }
+    depth--;
+    if (depth > 0) continue;
+    if (top && top.tagName.toLowerCase() === tagName.toLowerCase()) {
+      top.end = rx.lastIndex;
+      top.inner = s.slice(top.innerStart, m.index);
+      blocks.push(top);
+    }
+    top = null;
+    depth = 0;
+  }
+  return blocks;
+}
+
+/** 在「一条被压缩合并的消息」里，按顶层块找到某个楼层所在的整块 */
+export function matchFloorAgainstBlocks(
+  text: string,
+  floor: VisibleFloorInfo,
+  openTag: string,
+  closeTag: string,
+): FloorMatchResult | null {
+  if (!floor || floor.candidates.isEmptyFloor) return null;
+  const blocks = splitTopLevelBlocks(text);
+  if (!blocks.length) return null;
+  const norm = normLF(text);
+  for (const block of blocks) {
+    const inner = stripOuterTagIfPresent(block.inner, openTag, closeTag).stripped.trim();
+    if (!inner) continue;
+    const forms = stripOptionalPrefixAndQuotes(inner, floor.name);
+    for (const f of forms) {
+      if (!f) continue;
+      if (!floor.candidates.trimmedList.includes(f) && !floor.candidates.baseTrimmed.includes(f)) continue;
+      const before = norm.slice(Math.max(0, block.start - openTag.length - 6), block.start);
+      const after = norm.slice(block.end, block.end + closeTag.length + 6);
+      return {
+        matchType: 'substring',
+        offset: block.start,
+        length: f.length,
+        needle: f,
+        hasOpen: !!openTag && before.includes(openTag),
+        hasClose: !!closeTag && after.includes(closeTag),
+      };
+    }
+  }
+  return null;
+}
+
 function matchFloorAgainstItem(
   item: any,
   floor: VisibleFloorInfo,
@@ -668,17 +776,16 @@ function matchFloorAgainstItem(
   const trimmed = stripped.trim();
 
   const roleCompatible = itemRole === floor.role || (floor.role === 'system' && itemRole === 'user');
-  if (!roleCompatible) return null;
 
   if (floor.candidates.isEmptyFloor) {
-    if (itemRole === floor.role) {
+    if (roleCompatible) {
       const layers = peelOuterXmlLayers(trimmed);
       if (layers.some(l => l === '')) return { matchType: 'whole', hasOpen, hasClose, needle: '' };
     }
     return null;
   }
 
-  if (itemRole === floor.role) {
+  if (roleCompatible) {
     const layers = peelOuterXmlLayers(trimmed);
     for (const layer of layers) {
       const afterInnerTag = stripOuterTagIfPresent(layer, openTag, closeTag).stripped.trim();
@@ -690,6 +797,12 @@ function matchFloorAgainstItem(
       }
     }
   }
+
+  // 逐块匹配：覆盖「压缩相邻消息」把多层楼层拼进同一条消息、并把整条 role
+  // 统一改写成 assistant 的情况。此时整条消息的 role 不再可信，必须按顶层
+  // <observed_piece …> 块拆开逐块比对。
+  const blockHit = matchFloorAgainstBlocks(hoisted, floor, openTag, closeTag);
+  if (blockHit) return blockHit;
 
   if (itemRole === 'system' && floor.role === 'system') {
     const norm = normLF(rawText);
